@@ -49,7 +49,7 @@ if(location.hash==='#portal')model={schema:1,portal:true,next:'expand',status:'r
 if(location.hash==='#wizard')model={schema:1,fresh:true,setup:true,sequence:0,revision:0,lan:'192.0.2.1',prefix:'192.0.2.0/24'};
 let pending;
 const sampleLists=new Map(demo.lists.map(x=>[x.id,Array.from({length:x.count},(_,k)=>'site'+k+'.example.org')]));
-const ipSets={general:['203.0.113.25'],ai:['203.0.113.26']};
+const ipSets={dns:'1.1.1.1',upstream:'1.1.1.1',general:['203.0.113.25'],ai:['203.0.113.26']};
 // Local navigation fixture only. No persistence, network or real credentials.
 async function previewPlan(payload){
     const c=JSON.parse(payload);
@@ -58,6 +58,7 @@ async function previewPlan(payload){
         runtime_healthy:false,capture_present:false,boot_protection_valid:false,guard_present:false}:structuredClone(model);
     next.revision=next.plan_revision=model.revision+1;next.sequence=model.sequence+1;
     const lists=new Map(sampleLists),ips=structuredClone(ipSets);
+    if(c.dns){ips.dns=c.dns;ips.upstream=c.upstream||c.dns;}
     for(const e of c.exits||[]){
         if(e.remove){
             next.groups.forEach(g=>g.members=g.members.filter(x=>x!==e.id));delete next.via[e.id];continue;
@@ -73,7 +74,7 @@ async function previewPlan(payload){
     for(const x of c.groups||[]){
         ips[x.group]=x.allowed;
         const g=next.groups.find(v=>v.id===(x.group==='ai'?'aitools':'general'));
-        if(x.mode)g.mode=x.mode;
+        if(x.mode){g.mode=x.mode;g.interval_seconds=x.interval_seconds;g.timeout_ms=x.timeout_ms;}
         if(x.member)g.members=[x.member,...g.members.filter(id=>id!==x.member)];
     }
     for(const x of c.lists||[]){
@@ -105,7 +106,7 @@ mountWarren(document.getElementById('panel'),{
         pending.lists.forEach((v,k)=>sampleLists.set(k,v));pending=null;
         return {saved:true};
     },
-    start:async()=>model={...demo,...model,editable:true,enabled:true,setup:false,aligned:true,protection:'active',runtime_healthy:true,capture_present:true,guard_present:true,boot_protection_valid:true},
+    start:async()=>model={...demo,...model,editable:true,enabled:true,setup:false,aligned:true,priority_gate:model.priority_group?'enabled':'unused',engine_ready:true,cache_identity_valid:true,protection:'active',runtime_healthy:true,capture_present:true,guard_present:true,boot_protection_valid:true},
     explain:async(domain,ip)=>{
         const name=domain.toLowerCase();
         const r=name==='blocked.test'?0:name==='direct.test'?1:/^(.*\.)?(openai\.com|chatgpt\.com|claude\.ai)$/.test(name)?2:

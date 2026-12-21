@@ -39,7 +39,16 @@ func ReadPanelEntries(seq uint64, id string, offset int) (map[string]any, error)
 		if e != nil {
 			return nil, e
 		}
-		return map[string]any{"general": ips, "ai": p.binding.PriorityIPv4s}, nil
+		plan, _, _, err := s.PanelPlan(r, false)
+		if err != nil {
+			return nil, err
+		}
+		out := map[string]any{"general": ips, "ai": p.binding.PriorityIPv4s}
+		dns := plan.Model.Settings.DNS
+		if len(dns.Bootstrap) == 1 && len(dns.Nameservers) == 1 {
+			out["dns"], out["upstream"] = dns.Bootstrap[0], dns.Nameservers[0]
+		}
+		return out, nil
 	}
 	_, prepared, _, e := s.PanelPlan(r, true)
 	if e != nil {

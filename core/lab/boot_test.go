@@ -179,6 +179,10 @@ func bootFixture(t *testing.T) (*state.Store, *PersistentBackend, *persistentRun
 		if e := os.WriteFile(target, []byte(body), mode); e != nil {
 			t.Fatal(e)
 		}
+		// Model OpenWrt's file permissions even under a restrictive build umask.
+		if e := os.Chmod(target, mode); e != nil {
+			t.Fatal(e)
+		}
 	}
 	g, e := s.Stage(in)
 	if e != nil {

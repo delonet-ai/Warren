@@ -61,6 +61,7 @@ const fs = require('node:fs');
             const fill=(name,value)=>page.getByLabel(name).first().fill(value);
             const fits=async()=>assert.ok(await page.locator('main').evaluate(x=>x.scrollWidth<=x.clientWidth+2));
             await fill('IPv4 клиента','192.0.2.42');
+            await fill('DNS для запросов','https://9.9.9.9/dns-query');
             await fits();
             await page.screenshot({path:path.join(folder,'wizard'+width+'.png'),fullPage:true});
             await click('Дальше');
@@ -82,6 +83,12 @@ const fs = require('node:fs');
             await page.locator('[type=checkbox]').check();
             await click('Включить и проверить');
             await page.waitForSelector('.map');
+            await click('Система');
+            await click('Настроить DNS');
+            assert.equal(await page.getByLabel('DNS для запросов').inputValue(),'https://9.9.9.9/dns-query');
+            await fill('DNS для запросов','');
+            await click('Проверить изменения');
+            await click('Применить и проверить');
             await click('Списки');
             await click('Создать список');
             await fill('Имя списка','extra');
@@ -104,25 +111,38 @@ const fs = require('node:fs');
             await page.getByText('second',{exact:true}).waitFor();
             await click('Настроить группу');
             await page.locator('select').first().selectOption('urltest');
+            assert.equal(await page.getByLabel('Интервал проверки').inputValue(),'180');
+            await fill('Тайм-аут','99');
+            await click('Проверить изменения');
+            await page.getByText('Проверьте интервал и тайм-аут.').waitFor();
+            await fill('Тайм-аут','4000');
             await click('Проверить изменения');
             await click('Применить и проверить');
             await page.getByText('Автовыбор',{exact:true}).waitFor();
+            await click('Настроить группу');
+            assert.equal(await page.getByLabel('Тайм-аут').inputValue(),'4000');
             await fits();
         }
         for(const result of ['failed','disconnected','done']){
             await page.evaluate(result=>{
-                window.attempts=0;
+                window.attempts=0;window.reads=0;
                 const target=document.createElement('div');
                 document.body.replaceChildren(target);
                 const snapshot={...demo,setup:true,enabled:false,revision:1,plan_revision:1,aligned:false};
-                mountWarren(target,{css:'panel.css',overview:async()=>attempts&&result==='done'?demo:snapshot,
+                mountWarren(target,{css:'panel.css',overview:async()=>attempts&&result==='done'?
+                    (++window.reads===1?{...demo,capture_present:false,priority_gate:'blocked'}:demo):snapshot,
                     start:async()=>{window.attempts++;return {job:'test'};},
                     progress:async()=>{if(result==='disconnected')throw Error();return {result};}});
             },result);
             for(let i=0;i<3;i++)await page.getByText('Дальше',{exact:true}).click();
             await page.locator('input[type=checkbox]').check();
             await page.getByText('Включить и проверить').click();
-            if(result==='done')await page.waitForSelector('.map');
+            if(result==='done'){
+                await page.getByText(/Ожидаю готовности/).waitFor();
+                await page.waitForSelector('.map');
+                assert.equal(await page.evaluate(()=>window.reads),2);
+                assert.equal(await page.locator('.head .good').count(),1);
+            }
             else if(result==='failed')await page.getByText(/Проверка не пройдена/).waitFor();
             else {
                 await page.getByText(/Результат запуска неизвестен/).waitFor();

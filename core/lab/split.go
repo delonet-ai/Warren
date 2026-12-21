@@ -37,7 +37,11 @@ func (s *Split) Summary() map[string]any {
 	}
 	groups := []any{}
 	for _, g := range s.plan.Model.Groups {
-		groups = append(groups, map[string]any{"id": g.ID, "mode": g.Mode, "members": g.Members})
+		item := map[string]any{"id": g.ID, "mode": g.Mode, "members": g.Members}
+		if g.Mode == "urltest" && g.Interval != nil && g.Timeout != nil {
+			item["interval_seconds"], item["timeout_ms"] = *g.Interval, *g.Timeout
+		}
+		groups = append(groups, item)
 	}
 	return map[string]any{
 		"exits": ids, "via": via, "groups": groups, "priority_group": s.binding.PriorityGroup,

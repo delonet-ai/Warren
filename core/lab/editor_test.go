@@ -158,3 +158,53 @@ func TestPanelFullWithoutLists(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+func TestPanelResolverAndURLTest(t *testing.T) {
+	makeEditor := func() *editor {
+		s := wizardFixture(t)
+		creds, err := routing.ReopenSplit(s.prepared, s.files["mihomo.yaml"], s.binding.LANIP, s.binding.PriorityGroup)
+		if err != nil {
+			t.Fatal(err)
+		}
+		contents := map[string][]string{}
+		for _, l := range s.plan.Model.Lists {
+			contents[l.ID] = s.prepared.Entries(l.ID)
+		}
+		return &editor{s.plan.Model, s.binding, creds, contents}
+	}
+	interval, timeout := 180, 3000
+	c := PanelChange{Sequence: 1, DNS: "192.0.2.53", Upstream: "https://9.9.9.9/dns-query",
+		Groups: []PanelGroup{{Group: "general", Mode: "urltest", Interval: &interval, Timeout: &timeout}}}
+	ed := makeEditor()
+	s, err := ed.build(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dns := s.plan.Model.Settings.DNS
+	if dns.Bootstrap[0] != c.DNS || dns.Nameservers[0] != c.Upstream || !bytes.Contains(s.files["mihomo.yaml"], []byte(c.Upstream)) {
+		t.Fatal("resolver mismatch")
+	}
+	if *ed.group("general").Interval != interval || *ed.group("general").Timeout != timeout {
+		t.Fatal("probe mismatch")
+	}
+	for _, bad := range []PanelChange{
+		{Sequence: 1, Upstream: c.Upstream},
+		{Sequence: 1, DNS: c.DNS, Upstream: "https://host.example.org/dns-query"},
+		{Sequence: 1, DNS: c.DNS, Upstream: "https://9.9.9.9/dns-query#skip-cert-verify"},
+		{Sequence: 1, DNS: c.Upstream},
+		{Sequence: 1, DNS: c.DNS, Client: "192.0.2.78"},
+		{Sequence: 1, Groups: []PanelGroup{{Group: "general", Mode: "select", Interval: &interval}}},
+	} {
+		if _, err := makeEditor().build(bad); err == nil {
+			t.Fatal("accepted invalid change")
+		}
+	}
+	interval = 29
+	if _, err := makeEditor().build(c); err == nil {
+		t.Fatal("short interval")
+	}
+	interval, timeout = 180, 10001
+	if _, err := makeEditor().build(c); err == nil {
+		t.Fatal("long timeout")
+	}
+}

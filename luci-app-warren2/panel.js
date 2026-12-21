@@ -60,7 +60,8 @@ function mountWarren(host, api) {
     const link=(v,k)=>btn(v,()=>go(k),'link','arrow');
     const card=(...kids)=>el('section','card',...kids);
     const row=(a,b,c)=>box('row',box('grow',el('b','',a),b?hint(b):null),c);
-    const active=()=>d.enabled && d.runtime_healthy && d.guard_present && d.capture_present && d.wan_up && d.fw4_present && d.observation_valid && !d.pending && d.protection==='active' && !d.plan_error;
+    const active=(v=d)=>v.enabled && v.runtime_healthy && v.guard_present && v.capture_present && v.wan_up && v.fw4_present && v.observation_valid && !v.pending && v.protection==='active' && !v.plan_error;
+    const ready=v=>active(v)&&v.boot_protection_valid&&v.aligned&&(!v.priority_group||v.priority_gate==='enabled');
     function tests(){
         return [['WAN',d.observation_valid?d.wan_up:null,'Состояние внешнего интерфейса'],
             ['Firewall',d.observation_valid?d.fw4_present:null,'Штатная таблица fw4'],
@@ -196,7 +197,7 @@ function mountWarren(host, api) {
                     await waitJob(result.job);
                 }else if(!result?.saved)throw result?.error||'Результат неизвестен. Обновите состояние без повторной записи.';
                 if(!plan.apply){page='setup';step=0;}
-                await refresh();
+                await refresh(false,!!result?.job&&!error);
             }),'primary','shield');
             const verbs={create:'Создать',replace:'Заменить',add:'Добавить строки',remove:'Убрать строки',delete:'Удалить с правилом'};
             show([...(d.fresh?[wizardSteps(3)]:[]),card(title('Проверка профиля №'+plan.revision,'rules'),
@@ -206,7 +207,9 @@ function mountWarren(host, api) {
                 ...plan.groups.map(g=>row(g.id===plan.priority_group?'AItools':'Общий пул',g.members.join(', '),badge(g.mode==='select'?'Выбран '+g.members[0]:'Автовыбор','blue'))),
                 ...(change.groups||[]).filter(g=>g.allowed).map(g=>row('Допустимые IPv4 · '+(g.group==='ai'?'AItools':'общие'),g.allowed.join(', '))),
                 change.full!=null?row('Режим',change.full?'Полный туннель клиента':'По спискам'):null,
-                change.dns?row('DNS',change.dns):null),
+                ...(change.groups||[]).filter(g=>g.mode==='urltest').map(g=>row('Проверка выходов',g.interval_seconds+' с · тайм-аут '+g.timeout_ms+' мс')),
+                change.dns?row('Начальный DNS',change.dns):null,
+                change.dns?row('DNS для запросов',change.upstream||change.dns):null),
                 card(title('Перед сохранением','shield'),
                     plan.replace_staged?box('alert','Новая версия заменит ранее подготовленный профиль. Основой служит активная версия.'):null,
                     hint(plan.apply?'Клиент кратковременно потеряет соединение. При неудаче Warren попробует вернуть предыдущий маршрут. При сбое восстановления защита закроет трафик.':'Маршруты останутся выключенными до отдельного подтверждения запуска.'),
@@ -217,9 +220,26 @@ function mountWarren(host, api) {
     }
 
     const wizardSteps=i=>box('steps',...['Клиент','Выходы','Списки','Проверка'].map((s,k)=>text((k+1)+' · '+s,k===i?'chosen':'')));
+    function resolverFields(dns,upstream){
+        return box('fields',field('DNS для профиля',dns,'Начальный IPv4 DNS вне роутера.'),
+            field('DNS для запросов',upstream,'IPv4 или https://IPv4/dns-query. Если пусто, используется начальный DNS.'));
+    }
+    function editDNS(){
+        const f=editor('Настройка DNS'),dns=input('IPv4 DNS'),upstream=input('https://9.9.9.9/dns-query');
+        const draw=()=>f.show([card(resolverFields(dns,upstream))],[f.review(()=>{
+            if(!dns.value.trim())throw 'Введите начальный IPv4 DNS.';
+            return {dns:dns.value.trim(),upstream:upstream.value.trim()};
+        },draw)]);
+        f.run(async()=>{
+            const data=await api.entries(d.sequence,'',0);
+            if(!data?.dns||!data.upstream)throw 'Для редактирования нужен один начальный DNS и один DNS для запросов.';
+            dns.value=data.dns;upstream.value=data.upstream===data.dns?'':data.upstream;
+            draw();
+        });
+    }
     function firstProfile(){
         const f=editor('Создание профиля');
-        const client=input('IPv4 устройства'),dns=input('IPv4 DNS','1.1.1.1');
+        const client=input('IPv4 устройства'),dns=input('IPv4 DNS','1.1.1.1'),upstream=input('https://9.9.9.9/dns-query');
         const mode=pick({split:'Только по спискам',full:'Полный туннель клиента'});
         const link=secret(),ip=input('IPv4 общего выхода'),relay=secret();
         const ai=input('','','checkbox'),aiLink=secret(),aiIP=input('IPv4 выхода AItools'),aiDomains=area('',aiDefaults);
@@ -239,13 +259,13 @@ function mountWarren(host, api) {
                 if(x.value.trim())lists.push(newList(id,role,x.value,id==='proxy-ip'?'ipv4-cidr':'domain-suffix'));
             }
             if(mode.value==='split'&&!proxy.value.trim()&&!cidr.value.trim())throw 'Укажите домены или IPv4 для общего выхода.';
-            return {client:client.value.trim(),dns:dns.value.trim(),full:mode.value==='full',exits,groups,lists};
+            return {client:client.value.trim(),dns:dns.value.trim(),upstream:upstream.value.trim(),full:mode.value==='full',exits,groups,lists};
         }
         function stepAt(i){
             const steps=wizardSteps(i);
             const pages=[
                 card(title('Локальная сеть','router'),row(d.prefix,'Роутер '+d.lan+' · br-lan',badge('R5S','blue')),
-                    box('fields',field('IPv4 клиента',client,'Закрепите адрес за устройством в DHCP OpenWrt.'),field('DNS для профиля',dns,'Укажите IPv4 резолвера вне роутера.')),
+                    field('IPv4 клиента',client,'Закрепите адрес за устройством в DHCP OpenWrt.'),resolverFields(dns,upstream),
                     field('Режим маршрутизации',mode),hint('Один клиент IPv4. После включения транзит IPv6 будет закрыт для всего br-lan.')),
                 box('stack',card(title('Основной выход','exits'),field('Ссылка VLESS Reality',link,linkHint),
                     field('Разрешённые IPv4',ip,ipHint),field('Ссылка транзитного узла · необязательно',relay,'Добавьте второй VLESS Reality, если основной выход доступен через промежуточный VPS.')),
@@ -308,7 +328,10 @@ function mountWarren(host, api) {
         const manual=pick(Object.fromEntries((group?.members||[]).map(x=>[x,x])));
         const mode=pick({select:'Выбрать вручную',urltest:'Автовыбор по задержке'},group?.mode);
         const selected=field('Использовать выход',manual);
-        mode.onchange=()=>{selected.hidden=mode.value!=='select';};mode.onchange();
+        const interval=input('180',group?.interval_seconds??180,'number'),timeout=input('3000',group?.timeout_ms??3000,'number');
+        interval.min=30;interval.max=86400;timeout.min=100;timeout.max=10000;
+        const timing=box('fields',field('Интервал проверки, с',interval,'От 30 до 86 400'),field('Тайм-аут, мс',timeout,'От 100 до 10 000'));
+        mode.onchange=()=>{selected.hidden=mode.value!=='select';timing.hidden=!selected.hidden;};mode.onchange();
         const bridges=[...new Set(Object.values(d.via))];
         const via=pick({'':'Без транзита',...Object.fromEntries(bridges.map(x=>[x,x])),'+':'Добавить транзитный узел'},d.via[id]||'');
         const relay=input('bridge'),relayLink=secret(),relayBox=box('fields',field('Имя узла',relay),field('Ссылка транзитного узла',relayLink));
@@ -333,7 +356,14 @@ function mountWarren(host, api) {
             }
             if(!transit){
                 const g={group:role,allowed:addresses(ip)};
-                if(settings){g.mode=mode.value;if(g.mode==='select')g.member=manual.value;}
+                if(settings){
+                    g.mode=mode.value;
+                    if(g.mode==='select')g.member=manual.value;
+                    else{
+                        if(!interval.value||!timeout.value||!interval.checkValidity()||!timeout.checkValidity())throw 'Проверьте интервал и тайм-аут.';
+                        g.interval_seconds=interval.valueAsNumber;g.timeout_ms=timeout.valueAsNumber;
+                    }
+                }
                 changes.groups=[g];
             }
             if(ai&&!group)changes.lists=[newList('ai-domains','priority',domains.value)];
@@ -341,7 +371,7 @@ function mountWarren(host, api) {
         }
         function draw(){
             f.show([card(title(transit?'Транзит':ai?'AItools':'Общий пул',ai?'ai':'exits'),
-                settings?box('fields',field('Режим выбора',mode),selected):remove?hint('Выход '+id+' будет удалён. Для группы нужен хотя бы один выход.'):
+                settings?box('stack',box('fields',field('Режим выбора',mode),selected),timing):remove?hint('Выход '+id+' будет удалён. Для группы нужен хотя бы один выход.'):
                 box('stack',id?row(id,'Для замены введите новую ссылку.'):field('Имя выхода',name,identityHint),field('Ссылка VLESS Reality',link,linkHint),
                     transit?null:field('Транзит',via),transit?null:relayBox),
                 transit?null:field('Разрешённые IPv4 всей группы',ip,ipHint+' При замене или удалении уберите устаревшие адреса.'),
@@ -440,7 +470,7 @@ function mountWarren(host, api) {
             ['ViVPN','Дополнительный выход со своей авторизацией','Плагин'],
             ['Telegram','Уведомления и разрешённые команды','Нужен адаптер'],
             ['Резервные копии','Профиль и совместимость с прежними списками','Через CLI']];
-        return [card(title('Компоненты','system'),...modules.map(([n,sub,tag])=>row(n,sub,badge(tag)))),info('Системные настройки','WAN, локальная сеть и доступ администратора остаются в OpenWrt. Просмотр панели не меняет параметры сети.'),link('Открыть мастер','setup')];
+        return [card(title('Компоненты','system'),...modules.map(([n,sub,tag])=>row(n,sub,badge(tag)))),writable()?action('Настроить DNS',editDNS):null,info('Системные настройки','WAN, локальная сеть и доступ администратора остаются в OpenWrt. Просмотр панели не меняет параметры сети.'),link('Открыть мастер','setup')];
     }
     function health(){
         const exportFile=()=>{
@@ -552,7 +582,7 @@ function mountWarren(host, api) {
         }
         const update=btn('Обновить',()=>refresh(),'secondary','refresh');
         update.title='Обновить состояние';
-        const ok=active()&&d.boot_protection_valid&&d.aligned&&(!d.priority_group||d.priority_gate==='enabled');
+        const ok=ready(d);
         const heading=box('head',box('',box('line',el('h2','',names[page]),badge(ok?'Защита активна':d.setup?'Ожидает запуска':'Требует внимания',ok?'good':'warn')),
             text('Ревизия '+d.revision+'  ·  Снимок в '+last.toLocaleTimeString('ru-RU'),'small')),update);
         const main=el('main','',heading);
@@ -582,16 +612,35 @@ function mountWarren(host, api) {
         }
         throw Error();
     }
-    async function refresh(start=false){
+    // A completed job can precede the supervisor's first healthy observation.
+    // Poll snapshots only. Never resend a start or commit on a stale result.
+    async function settle(next){
+        const revision=next?.revision;
+        const notice=box('alert','Запуск завершён. Ожидаю готовности перехвата и выходов…');
+        app.querySelector('main')?.prepend(notice);
+        const until=Date.now()+45000;
+        while(next?.schema===1&&next.revision===revision&&next.enabled&&next.aligned&&!next.plan_error&&!ready(next)){
+            if(Date.now()>=until){
+                error='Готовность маршрута не подтверждена за 45 секунд. Проверьте диагностику.';
+                break;
+            }
+            await new Promise(resolve=>setTimeout(resolve,1500));
+            if(!host.isConnected)break;
+            next=await api.overview();
+        }
+        return next;
+    }
+    async function refresh(start=false,afterApply=false){
         if(busy)return;busy=true;const id=++request;
         app.inert=true;app.setAttribute('aria-busy','true');
         try{
             let next;
             if(start){
-                app.querySelector('main').prepend(box('alert','Проверяю DNS, выход и автозапуск…'));
+                app.querySelector('main').replaceChildren(box('alert','Проверяю DNS, выход и автозапуск…'));
                 next=await api.start(d.sequence);
                 if(next?.job){await waitJob(next.job);next=await api.overview();}
             }else next=await api.overview();
+            if((start||afterApply)&&!error)next=await settle(next);
             if(next?.schema!==1||id!==request)throw Error();
             if(!d)error='';
             d={lists:[],rules:[],groups:[],selected:{},via:{},...next};last=new Date();

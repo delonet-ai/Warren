@@ -22,6 +22,7 @@ type PanelChange struct {
 	Sequence uint64       `json:"sequence"`
 	Client   string       `json:"client,omitempty"`
 	DNS      string       `json:"dns,omitempty"`
+	Upstream string       `json:"upstream,omitempty"`
 	Lists    []PanelList  `json:"lists,omitempty"`
 	Exits    []PanelExit  `json:"exits,omitempty"`
 	Groups   []PanelGroup `json:"groups,omitempty"`
@@ -42,10 +43,12 @@ type PanelExit struct {
 	Remove bool   `json:"remove,omitempty"`
 }
 type PanelGroup struct {
-	Group   string   `json:"group"`
-	Mode    string   `json:"mode"`
-	Member  string   `json:"member,omitempty"`
-	Allowed []string `json:"allowed,omitempty"`
+	Group    string   `json:"group"`
+	Mode     string   `json:"mode"`
+	Member   string   `json:"member,omitempty"`
+	Interval *int     `json:"interval_seconds,omitempty"`
+	Timeout  *int     `json:"timeout_ms,omitempty"`
+	Allowed  []string `json:"allowed,omitempty"`
 }
 type editor struct {
 	model    routing.Model
@@ -297,6 +300,9 @@ func (ed *editor) exits(c PanelChange) error {
 				b.ExpectedIPv4s = op.Allowed
 			}
 		}
+		if op.Mode != "urltest" && (op.Interval != nil || op.Timeout != nil) {
+			return panelError("Параметры проверки доступны только при автовыборе")
+		}
 		if op.Mode == "" && op.Member != "" {
 			return panelError("Укажите режим выбора")
 		}
@@ -315,11 +321,17 @@ func (ed *editor) exits(c PanelChange) error {
 				return panelError("Ручной выход несовместим с автоподбором")
 			}
 			if g.Mode != "urltest" {
-				interval, timeout := 300, 5000
+				interval, timeout := 180, 3000
 				g.Mode = "urltest"
 				g.Interval = &interval
 				g.Timeout = &timeout
 				g.ProbeURL = "https://www.gstatic.com/generate_204"
+			}
+			if op.Interval != nil {
+				g.Interval = op.Interval
+			}
+			if op.Timeout != nil {
+				g.Timeout = op.Timeout
 			}
 		} else if op.Mode != "" {
 			return panelError("Неверный способ выбора")
@@ -337,8 +349,7 @@ func newEditor(b Binding, c PanelChange) (*editor, error) {
 		return nil, panelError("Укажите адрес клиента в локальной сети")
 	}
 	b.Sources = []string{client.String() + "/32"}
-	dns := []string{c.DNS}
-	m := routing.Model{SchemaVersion: 1, Lists: []routing.List{}, Settings: routing.Settings{SourceInterfaces: b.Interfaces, ManagedSources: b.Sources, FinalAction: "direct", BlockIPv6: true, DNS: routing.DNS{Bootstrap: dns, Nameservers: dns}}}
+	m := routing.Model{SchemaVersion: 1, Lists: []routing.List{}, Settings: routing.Settings{SourceInterfaces: b.Interfaces, ManagedSources: b.Sources, FinalAction: "direct", BlockIPv6: true}}
 	return &editor{m, b, map[string]routing.Credential{}, map[string][]string{}}, nil
 }
 
@@ -417,10 +428,22 @@ func (ed *editor) lists(changes []PanelList) error {
 }
 
 func (ed *editor) build(c PanelChange) (*Split, error) {
-	if c.Sequence != 0 && (c.Client != "" || c.DNS != "") {
+	if c.Sequence != 0 && c.Client != "" {
 		return nil, panelError("Нельзя менять область перехвата действующей установки")
 	}
-	if len(c.Lists)+len(c.Groups)+len(c.Exits) == 0 && c.Full == nil {
+	if c.DNS != "" || c.Upstream != "" || c.Sequence == 0 {
+		upstream := c.Upstream
+		if upstream == "" {
+			upstream = c.DNS
+		}
+		if ip, err := netip.ParseAddr(c.DNS); err != nil || !ip.Is4() {
+			return nil, panelError("Для начального DNS нужен IPv4")
+		}
+		if _, err := routing.DNSAddress(upstream); err != nil {
+			return nil, panelError("Укажите IPv4 или https://IPv4/dns-query")
+		}
+		ed.model.Settings.DNS = routing.DNS{Bootstrap: []string{c.DNS}, Nameservers: []string{upstream}}
+	} else if len(c.Lists)+len(c.Groups)+len(c.Exits) == 0 && c.Full == nil {
 		return nil, panelError("Укажите изменения")
 	}
 	if e := ed.exits(c); e != nil {
