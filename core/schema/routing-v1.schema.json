@@ -1,0 +1,578 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:warren:routing:v1",
+  "title": "Warren routing v1",
+  "type": "object",
+  "additionalProperties": false,
+  "$defs": {
+    "settings": {
+      "type": "object",
+      "properties": {
+        "source_interfaces": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_.:-]{1,15}$",
+            "not": {
+              "const": "lo"
+            }
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "managed_sources": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^(?:[0-9]{1,3}\\.){3}[0-9]{1,3}/(?:[0-9]|[12][0-9]|3[0-2])$"
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "final_action": {
+          "const": "direct"
+        },
+        "block_ipv6_on_source_interfaces": {
+          "const": true
+        },
+        "dns": {
+          "type": "object",
+          "properties": {
+            "bootstrap_nameservers": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])$"
+              },
+              "minItems": 1,
+              "uniqueItems": true
+            },
+            "nameservers": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^(?:(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])|https://(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])/dns-query)$"
+              },
+              "minItems": 1,
+              "uniqueItems": true
+            }
+          },
+          "required": [
+            "bootstrap_nameservers",
+            "nameservers"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "source_interfaces",
+        "managed_sources",
+        "final_action",
+        "block_ipv6_on_source_interfaces",
+        "dns"
+      ],
+      "additionalProperties": false
+    },
+    "endpoint": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{0,62}$"
+        },
+        "owner": {
+          "enum": [
+            "user",
+            "profiles",
+            "import"
+          ]
+        },
+        "type": {
+          "const": "vless-reality"
+        },
+        "server": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 254
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "via": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{0,62}$"
+        },
+        "transit_only": {
+          "type": "boolean"
+        },
+        "credential_ref": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{0,62}$"
+        }
+      },
+      "required": [
+        "id",
+        "owner",
+        "type",
+        "server",
+        "port",
+        "credential_ref"
+      ],
+      "additionalProperties": false
+    },
+    "group": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{0,62}$"
+        },
+        "owner": {
+          "enum": [
+            "user",
+            "profiles",
+            "import"
+          ]
+        },
+        "mode": {
+          "enum": [
+            "select",
+            "urltest"
+          ]
+        },
+        "members": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{0,62}$"
+          },
+          "minItems": 1,
+          "uniqueItems": true,
+          "maxItems": 256
+        },
+        "on_unavailable": {
+          "const": "block"
+        },
+        "probe_url": {
+          "type": "string",
+          "pattern": "^https?://[^/?#@]+(?:/[^?#]*)?$"
+        },
+        "interval_seconds": {
+          "type": "integer",
+          "minimum": 30,
+          "maximum": 86400
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 10000
+        }
+      },
+      "required": [
+        "id",
+        "owner",
+        "mode",
+        "members",
+        "on_unavailable"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "mode": {
+                "const": "urltest"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "probe_url"
+            ]
+          },
+          "else": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "probe_url"
+                  ]
+                },
+                {
+                  "required": [
+                    "interval_seconds"
+                  ]
+                },
+                {
+                  "required": [
+                    "timeout_ms"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "list": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{0,62}$"
+        },
+        "owner": {
+          "enum": [
+            "user",
+            "profiles",
+            "import"
+          ]
+        },
+        "kind": {
+          "enum": [
+            "domain-suffix",
+            "domain-exact",
+            "domain-regex",
+            "ipv4-cidr"
+          ]
+        },
+        "path_ref": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*$",
+          "not": {
+            "pattern": "(^|/)\\.\\.?(/|$)"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "owner",
+        "kind",
+        "path_ref"
+      ],
+      "additionalProperties": false
+    },
+    "rule": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{0,62}$"
+        },
+        "owner": {
+          "enum": [
+            "user",
+            "profiles",
+            "import"
+          ]
+        },
+        "phase": {
+          "enum": [
+            "block",
+            "exclusion",
+            "priority",
+            "device",
+            "normal"
+          ]
+        },
+        "order": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "list_ref": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,62}$"
+            },
+            {
+              "const": ""
+            }
+          ]
+        },
+        "source_cidrs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^(?:[0-9]{1,3}\\.){3}[0-9]{1,3}/(?:[0-9]|[12][0-9]|3[0-2])$"
+          },
+          "minItems": 0,
+          "uniqueItems": true
+        },
+        "action": {
+          "enum": [
+            "block",
+            "direct",
+            "route"
+          ]
+        },
+        "group_ref": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,62}$"
+            },
+            {
+              "const": ""
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "owner",
+        "phase",
+        "order",
+        "action"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "phase": {
+                "const": "block"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "action": {
+                "const": "block"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "phase": {
+                "const": "exclusion"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "action": {
+                "const": "direct"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "phase": {
+                "const": "priority"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "action": {
+                "const": "route"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "phase": {
+                "const": "device"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "action": {
+                "const": "route"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "phase": {
+                "const": "normal"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "action": {
+                "const": "route"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "route"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "group_ref"
+            ],
+            "properties": {
+              "group_ref": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]{0,62}$"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "group_ref": {
+                "const": ""
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "phase": {
+                "enum": [
+                  "priority",
+                  "normal"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "list_ref"
+            ],
+            "properties": {
+              "list_ref": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]{0,62}$"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "phase": {
+                "const": "device"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "source_cidrs"
+            ],
+            "properties": {
+              "source_cidrs": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^(?:[0-9]{1,3}\\.){3}[0-9]{1,3}/(?:[0-9]|[12][0-9]|3[0-2])$"
+                },
+                "minItems": 1,
+                "uniqueItems": true
+              },
+              "list_ref": {
+                "const": ""
+              }
+            }
+          }
+        },
+        {
+          "anyOf": [
+            {
+              "required": [
+                "list_ref"
+              ],
+              "properties": {
+                "list_ref": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9-]{0,62}$"
+                }
+              }
+            },
+            {
+              "required": [
+                "source_cidrs"
+              ],
+              "properties": {
+                "source_cidrs": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^(?:[0-9]{1,3}\\.){3}[0-9]{1,3}/(?:[0-9]|[12][0-9]|3[0-2])$"
+                  },
+                  "minItems": 1,
+                  "uniqueItems": true
+                }
+              }
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "settings": {
+      "$ref": "#/$defs/settings"
+    },
+    "endpoints": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/endpoint"
+      },
+      "minItems": 0,
+      "uniqueItems": true,
+      "maxItems": 256
+    },
+    "groups": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/group"
+      },
+      "minItems": 0,
+      "uniqueItems": true,
+      "maxItems": 64
+    },
+    "lists": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/list"
+      },
+      "minItems": 0,
+      "uniqueItems": true,
+      "maxItems": 256
+    },
+    "rules": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/rule"
+      },
+      "minItems": 0,
+      "uniqueItems": true,
+      "maxItems": 4096
+    }
+  },
+  "required": [
+    "schema_version",
+    "settings",
+    "endpoints",
+    "groups",
+    "lists",
+    "rules"
+  ],
+  "$comment": "Формат/каноничность IP/DNS/URL, ссылки, ID-коллизии, DNS scope, размер в байтах и пути ФС проверяются Go-валидатором."
+}

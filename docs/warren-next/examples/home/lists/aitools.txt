@@ -1,0 +1,11 @@
+# Warren AItools v1, 2026-12-20. Public service domains, optional.
+anthropic.com
+claude.ai
+claude.com
+openai.com
+chatgpt.com
+oaistatic.com
+oaiusercontent.com
+gemini.google.com
+aistudio.google.com
+generativelanguage.googleapis.com

@@ -1,0 +1,7 @@
+{
+  "luci-app-warren2": {
+    "description": "Warren 2.0",
+    "read": { "ubus": { "warren2": ["overview", "explain"] } },
+    "write": { "ubus": { "warren2": ["expand", "install", "start", "prepare", "commit", "progress", "entries"] } }
+  }
+}

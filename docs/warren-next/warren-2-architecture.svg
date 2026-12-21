@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="884" viewBox="0 0 1280 884" role="img" aria-labelledby="title desc">
+  <title id="title">Warren 2.0 — архитектура домашней сети</title>
+  <desc id="desc">Устройства подключены к OpenWrt. Warren управляет политиками и отдельным процессом mihomo. Выходы — напрямую, через общий пул или разрешённые для AItools страны. По AmneziaWG подключаются знакомые роутеры. Разрешения на ресурс, запасной выход и управление независимы.</desc>
+  <defs>
+    <linearGradient id="bg" x2="1" y2="1">
+      <stop stop-color="#101e30"/><stop offset="1" stop-color="#091220"/>
+    </linearGradient>
+    <linearGradient id="core" x2="0" y2="1">
+      <stop stop-color="#143245"/><stop offset="1" stop-color="#102637"/>
+    </linearGradient>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto-start-reverse">
+      <path d="M1 1 7 4 1 7" fill="none" stroke="#65ddce" stroke-width="1.6" stroke-linejoin="round"/>
+    </marker>
+    <marker id="purple" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto-start-reverse">
+      <path d="M1 1 7 4 1 7" fill="none" stroke="#bda5ff" stroke-width="1.6" stroke-linejoin="round"/>
+    </marker>
+    <style>
+      text{font-family:Arial,"Helvetica Neue",sans-serif;fill:#f1f6ff}
+      .title{font-size:39px;font-weight:700;letter-spacing:-1px}
+      .tag{font-size:16px;letter-spacing:2px;fill:#97adc4;font-weight:700}
+      .h{font-size:25px;font-weight:700}
+      .body{font-size:20px;fill:#bfcee0}
+      .note{font-size:18px;fill:#a9bfd4}
+      .mint{fill:#75e5d6}.lilac{fill:#ccbaff}
+      .node{fill:#17283c;stroke:#344c65;stroke-width:1.5}
+      .peer{fill:#1c223b;stroke:#504674;stroke-width:1.5}
+      .flow{stroke:#65ddce;stroke-width:3;fill:none;stroke-linejoin:round;marker-end:url(#arrow)}
+      .link{stroke:#bda5ff;stroke-width:3;fill:none;stroke-linejoin:round}
+    </style>
+  </defs>
+  <rect width="1280" height="884" rx="26" fill="url(#bg)"/>
+  <g transform="translate(38 24)" fill="#75e5d6">
+    <circle cx="8" cy="30" r="5"/><circle cx="40" cy="30" r="14"/>
+    <path d="M10 30H29M48 21 65 10M49 30H65M48 39 65 50" stroke="#75e5d6" stroke-width="3"/>
+    <path d="M19 9V51" stroke="#75e5d6" stroke-width="2" stroke-dasharray="3 4"/>
+    <path d="M63 6h8v8h-8zM63 26h8v8h-8zM63 46h8v8h-8z"/>
+  </g>
+  <text x="133" y="67" class="title">Warren 2.0</text>
+  <text x="1238" y="61" class="tag" text-anchor="end">ПРОЕКТ АРХИТЕКТУРЫ</text>
+  <path d="M42 98H1238" stroke="#32465e"/>
+  <text x="42" y="143" class="tag">ДОМАШНЯЯ СЕТЬ</text>
+  <text x="371" y="143" class="tag">ВАШ РОУТЕР</text>
+  <text x="916" y="143" class="tag">ВЫХОД В ИНТЕРНЕТ</text>
+  <rect x="42" y="171" width="259" height="143" rx="17" class="node"/>
+  <text x="66" y="211" class="h">Управление</text>
+  <text x="66" y="250" class="body">LuCI, CLI, бот</text>
+  <text x="66" y="280" class="body">Карта роутеров</text>
+  <rect x="42" y="352" width="259" height="148" rx="17" class="node"/>
+  <text x="66" y="394" class="h">Устройства</text>
+  <text x="66" y="433" class="body">Телефон, ноутбук,</text>
+  <text x="66" y="463" class="body">домашний сервер</text>
+  <rect x="371" y="171" width="464" height="329" rx="20" fill="url(#core)" stroke="#45988f" stroke-width="2"/>
+  <text x="399" y="216" class="h mint">Warren</text>
+  <text x="805" y="215" text-anchor="end" class="note">OpenWrt · Go</text>
+  <text x="399" y="257" class="body">Правила, списки и права доступа</text>
+  <text x="399" y="288" class="body">Проверка выхода и откат</text>
+  <path d="M399 320H807" stroke="#386072"/>
+  <path d="M603 303v35" class="flow"/>
+  <rect x="395" y="349" width="416" height="126" rx="13" fill="#0f2030" stroke="#306270"/>
+  <text x="417" y="390" class="h">mihomo</text>
+  <text x="417" y="427" class="body">DNS, FakeIP, выбор маршрута</text>
+  <text x="417" y="456" class="note">Отдельный процесс</text>
+  <path d="M301 243H368" class="flow" stroke-dasharray="6 5"/>
+  <path d="M301 426H392" class="flow"/>
+  <rect x="916" y="171" width="322" height="94" rx="16" class="node"/>
+  <text x="939" y="209" class="h">Напрямую</text>
+  <text x="939" y="241" class="body">По правилам и исключениям</text>
+  <rect x="916" y="283" width="322" height="98" rx="16" class="node"/>
+  <text x="939" y="323" class="h">Общий выход</text>
+  <text x="939" y="356" class="body">VPS или мост с пулом</text>
+  <rect x="916" y="399" width="322" height="101" rx="16" class="node"/>
+  <text x="939" y="439" class="h mint">AItools</text>
+  <text x="939" y="473" class="body">Фильтр стран по IP выхода</text>
+  <path d="M811 413H873V218H913" class="flow"/>
+  <path d="M873 332H913" class="flow"/>
+  <path d="M873 413V449H913" class="flow"/>
+  <circle cx="873" cy="413" r="5" fill="#65ddce"/><circle cx="873" cy="332" r="5" fill="#65ddce"/>
+  <path d="M603 507V579" class="link" marker-start="url(#purple)" marker-end="url(#purple)"/>
+  <text x="627" y="551" class="body lilac">AmneziaWG</text>
+  <rect x="42" y="586" width="1196" height="259" rx="20" fill="#111a2d" stroke="#514973" stroke-width="2"/>
+  <text x="68" y="631" class="h lilac">Знакомые роутеры</text>
+  <text x="1210" y="629" class="note" text-anchor="end">Владелец выдаёт каждое право отдельно</text>
+  <rect x="66" y="656" width="365" height="161" rx="15" class="peer"/>
+  <rect x="457" y="656" width="365" height="161" rx="15" class="peer"/>
+  <rect x="848" y="656" width="365" height="161" rx="15" class="peer"/>
+  <text x="88" y="699" class="h">Общие ресурсы</text>
+  <text x="88" y="739" class="body">Сервер знакомого доступен</text>
+  <text x="88" y="769" class="body">по имени в вашей сети</text>
+  <text x="479" y="699" class="h">Raining Day</text>
+  <text x="479" y="739" class="body">Резервный интернет до</text>
+  <text x="479" y="769" class="body">возврата своего выхода</text>
+  <text x="870" y="699" class="h">Remote Admin</text>
+  <text x="870" y="739" class="body">Просмотр или настройка</text>
+  <text x="870" y="769" class="body">с разрешения владельца</text>
+</svg>

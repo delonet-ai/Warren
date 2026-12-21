@@ -86,8 +86,26 @@ WARREN_PAYLOAD_DIR="$PROJECT_DIR/payload"
 . "$PROJECT_DIR/lib/remote_admin.sh"
 # shellcheck disable=SC1091
 . "$PROJECT_DIR/lib/amneziawg.sh"
+# shellcheck disable=SC1091
+. "$PROJECT_DIR/tools/e2e-vless-probe.sh"
 
 printf "1..72\n"
+
+# Не считать прямой DNS/другой шлюз/ошибку TLS работающим VLESS.
+e2e_probe_case() (
+  e2e_probe_resolve() { printf '%s\n' "$TEST_PROBE_DNS"; }
+  e2e_probe_gateway() { printf '%s\n' "$TEST_PROBE_GATEWAY"; }
+  e2e_probe_https() { [ "$TEST_PROBE_HTTPS" = ok ]; }
+  e2e_probe_vless 192.0.2.1 instagram.com
+)
+TEST_PROBE_DNS=198.18.0.1 TEST_PROBE_GATEWAY=192.0.2.1 TEST_PROBE_HTTPS=ok
+assert_success "E2E VLESS probe accepts FakeIP via test router with HTTPS" e2e_probe_case
+TEST_PROBE_DNS=203.0.113.1
+assert_failure "E2E VLESS probe rejects direct DNS" e2e_probe_case
+TEST_PROBE_DNS=198.18.0.1 TEST_PROBE_GATEWAY=192.0.2.2
+assert_failure "E2E VLESS probe rejects a different gateway" e2e_probe_case
+TEST_PROBE_GATEWAY=192.0.2.1 TEST_PROBE_HTTPS=fail
+assert_failure "E2E VLESS probe rejects a failed HTTPS connection" e2e_probe_case
 
 # Generate the actual panel payload without SSH; empty minClientVer breaks sing-box.
 reality_payload_accepts_sing_box() (
@@ -859,6 +877,55 @@ corp_available_follows_the_vivpn_binary() {
   return 0
 }
 assert_success "TG bot hides Vivpn when vivpn is not installed" corp_available_follows_the_vivpn_binary
+
+CORP_STATE_VIVPN="$CORP_TMP/state-vivpn"
+cat > "$CORP_STATE_VIVPN" <<'EOF'
+#!/bin/sh
+case "$1" in
+  capabilities)
+    case "${FAKE_CAPS:-new}" in
+      new) printf 'state-v1\n' ;;
+      extended) printf 'state-v1\notp-socket-v1\n' ;;
+      old) printf 'неизвестная команда: capabilities\n'; exit 1 ;;
+      *) exit 1 ;;
+    esac ;;
+  state) printf '%s\n' "${FAKE_STATE:-down}"; exit "${FAKE_STATE_RC:-0}" ;;
+  up) : > "$FAKE_ATTEMPT" ;;
+esac
+EOF
+chmod +x "$CORP_STATE_VIVPN"
+mkdir -p "$CORP_TMP/bin"
+cat > "$CORP_TMP/bin/ip" <<'EOF'
+#!/bin/sh
+[ "${FAKE_IP_UP:-0}" = 1 ] && printf '    inet 10.0.0.1/32\n'
+EOF
+chmod +x "$CORP_TMP/bin/ip"
+
+corp_state_protocol_cases() {
+  PATH="$CORP_TMP/bin:$PATH" WARREN_TG_BOT_LIB_ONLY=1 \
+  WARREN_TG_BOT_VIVPN="$CORP_STATE_VIVPN" FAKE_ATTEMPT="$CORP_TMP/attempt" \
+    sh -c '
+      . "$1"
+      FAKE_STATE=up; export FAKE_STATE
+      corp_is_up || exit 1
+      FAKE_CAPS=extended; export FAKE_CAPS
+      corp_is_up || exit 1
+      FAKE_CAPS=new
+      FAKE_STATE=down; corp_is_up; [ "$?" = 1 ] || exit 1
+      FAKE_STATE=error; corp_is_up; [ "$?" = 2 ] || exit 1
+      FAKE_STATE=up; FAKE_STATE_RC=1; export FAKE_STATE_RC
+      corp_is_up; [ "$?" = 2 ] || exit 1
+      FAKE_CAPS=old; FAKE_IP_UP=1; export FAKE_CAPS FAKE_IP_UP
+      corp_is_up || exit 1
+      FAKE_IP_UP=0; corp_is_up; [ "$?" = 1 ] || exit 1
+      FAKE_CAPS=broken; corp_is_up; [ "$?" = 2 ] || exit 1
+      send_keyboard() { :; }
+      corp_menu_keyboard() { :; }
+      corp_do_up 1 123456
+      [ ! -e "$FAKE_ATTEMPT" ]
+    ' sh "$TG_BOT_BIN"
+}
+assert_success "TG bot reads backend state and refuses login when state is unknown" corp_state_protocol_cases
 
 every_corp_button_has_a_handler() {
   grep -o 'callback_data:"corp[a-z_]*"' "$TG_BOT_BIN" |

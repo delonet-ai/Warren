@@ -905,7 +905,18 @@ corp_run() {
 }
 
 corp_is_up() {
-  command -v ip >/dev/null 2>&1 || return 1
+  # Новый Vivpn сообщает состояние backend, включая туннель вне сети хоста.
+  # Для старого Vivpn распознаём именно его ответ о неизвестной команде.
+  # Иные ошибки оставляют состояние неизвестным, а не разрешают новый вход.
+  corp_caps=$("$VIVPN_BIN" capabilities </dev/null 2>/dev/null)
+  corp_caps_rc=$?
+  if [ "$corp_caps_rc" -eq 0 ] && printf '%s\n' "$corp_caps" | grep -Fxq 'state-v1'; then
+    corp_state=$("$VIVPN_BIN" state </dev/null 2>/dev/null) || return 2
+    case "$corp_state" in up) return 0 ;; down) return 1 ;; *) return 2 ;; esac
+  fi
+  [ "$corp_caps_rc" -eq 1 ] || return 2
+  case "$corp_caps" in *'неизвестная команда: capabilities'*) ;; *) return 2 ;; esac
+  command -v ip >/dev/null 2>&1 || return 2
   ip -4 addr show "$VIVPN_DEV" 2>/dev/null | grep -q 'inet '
 }
 
@@ -916,10 +927,9 @@ corp_has_seed() {
 corp_state_label() {
   if ! corp_available; then
     printf "не установлен"
-  elif corp_is_up; then
-    printf "поднят"
   else
-    printf "опущен"
+    corp_is_up
+    case "$?" in 0) printf "поднят" ;; 1) printf "опущен" ;; *) printf "состояние неизвестно" ;; esac
   fi
 }
 
@@ -985,13 +995,12 @@ corp_allow_del() {
 }
 
 corp_menu_keyboard() {
-  if corp_is_up; then
-    toggle_text="Отключить"
-    toggle_data="corp_down"
-  else
-    toggle_text="Подключить"
-    toggle_data="corp_up_ask"
-  fi
+  corp_is_up
+  case "$?" in
+    0) toggle_text="Отключить"; toggle_data="corp_down" ;;
+    1) toggle_text="Подключить"; toggle_data="corp_up_ask" ;;
+    *) toggle_text="Обновить статус"; toggle_data="corp_status" ;;
+  esac
   jq -cn --arg text "$toggle_text" --arg data "$toggle_data" '{
     inline_keyboard: [
       [{text:$text,callback_data:$data},{text:"Статус",callback_data:"corp_status"}],
@@ -1104,10 +1113,12 @@ corp_do_up() {
   chat_id="$1"
   code="$2"
 
-  if corp_is_up; then
-    send_keyboard "$chat_id" "Туннель уже поднят — попытка не нужна." "$(corp_menu_keyboard)"
-    return 0
-  fi
+  corp_is_up
+  case "$?" in
+    0) send_keyboard "$chat_id" "Туннель уже поднят — попытка не нужна." "$(corp_menu_keyboard)"; return 0 ;;
+    1) ;;
+    *) send_keyboard "$chat_id" "Состояние Vivpn неизвестно. Вход не запущен; проверь статус." "$(corp_menu_keyboard)"; return 0 ;;
+  esac
 
   if [ -n "$code" ]; then
     ( umask 077; printf "%s\n" "$code" > "$VIVPN_OTP_FILE" ) 2>/dev/null || {
@@ -1694,10 +1705,12 @@ handle_callback() {
         send_keyboard "$chat_id" "$ready_error" "$(main_keyboard)"
         return 0
       }
-      if corp_is_up; then
-        send_keyboard "$chat_id" "Туннель уже поднят — попытка не нужна." "$(corp_menu_keyboard)"
-        return 0
-      fi
+      corp_is_up
+      case "$?" in
+        0) send_keyboard "$chat_id" "Туннель уже поднят — попытка не нужна." "$(corp_menu_keyboard)"; return 0 ;;
+        1) ;;
+        *) send_keyboard "$chat_id" "Состояние Vivpn неизвестно. Вход не запущен; проверь статус." "$(corp_menu_keyboard)"; return 0 ;;
+      esac
       send_keyboard "$chat_id" "Подключение тратит ровно одну попытку второго фактора. Повторов не будет, а после пяти отказов подряд ASA заблокирует учётную запись AD. Подключаемся?" "$(corp_up_confirm_keyboard)"
       ;;
     corp_up_go)

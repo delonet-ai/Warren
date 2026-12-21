@@ -1,0 +1,4 @@
+# Warren v1. Documentation domain for a direct exception.
+example.org
+bank.example.test
+blocked.example.test

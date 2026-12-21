@@ -1,0 +1,3 @@
+bank.example.test
+blocked.example.test
+common.example.test

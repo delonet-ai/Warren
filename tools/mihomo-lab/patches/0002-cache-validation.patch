@@ -1,0 +1,139 @@
+--- a/component/profile/cachefile/cache.go
++++ b/component/profile/cachefile/cache.go
+@@ -80,15 +80,6 @@
+ func initCache() {
+ 	options := bbolt.Options{Timeout: time.Second, NoStatistics: true}
+ 	db, err := bbolt.Open(C.Path.Cache(), fileMode, &options)
+-	switch err {
+-	case bbolt.ErrInvalid, bbolt.ErrChecksum, bbolt.ErrVersionMismatch:
+-		if err = os.Remove(C.Path.Cache()); err != nil {
+-			log.Warnln("[CacheFile] remove invalid cache file error: %s", err.Error())
+-			break
+-		}
+-		log.Infoln("[CacheFile] remove invalid cache file and create new one")
+-		db, err = bbolt.Open(C.Path.Cache(), fileMode, &options)
+-	}
+ 	if err != nil {
+ 		log.Warnln("[CacheFile] can't open cache file: %s", err.Error())
+ 	}
+--- /dev/null
++++ b/component/profile/cachefile/warren.go
+@@ -0,0 +1,67 @@
++package cachefile
++
++import (
++	"errors"
++	"github.com/metacubex/bbolt"
++	"os"
++	"path/filepath"
++	"syscall"
++	"time"
++)
++
++// WarrenCheck never creates, deletes or repairs the source. bbolt owns its file
++// format and performs the consistency walk in this isolated engine process.
++func WarrenCheck(path string) error {
++	st, err := os.Lstat(path)
++	if err != nil {
++		return errors.New("cache unavailable")
++	}
++	owner, ok := st.Sys().(*syscall.Stat_t)
++	if !ok || owner.Uid != uint32(os.Geteuid()) || !st.Mode().IsRegular() || st.Mode().Perm() != 0600 || st.Size() < 8192 || st.Size() > 80<<20 {
++		return errors.New("invalid cache metadata")
++	}
++	db, err := bbolt.Open(path, 0600, &bbolt.Options{ReadOnly: true, Timeout: time.Second, NoStatistics: true})
++	if err != nil {
++		return errors.New("invalid cache database")
++	}
++	defer db.Close()
++	return db.View(func(tx *bbolt.Tx) error {
++		bad := false
++		// Drain Check's channel even after an error so its goroutine can finish.
++		for range tx.Check() {
++			bad = true
++		}
++		if bad {
++			return errors.New("inconsistent cache database")
++		}
++		return nil
++	})
++}
++
++// Initialization is explicit, exclusive and durable. An incomplete result stays
++// on disk for diagnosis; callers must never silently retry with a fresh cache.
++func WarrenInit(path string) error {
++	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY|syscall.O_NOFOLLOW, 0600)
++	if err != nil {
++		return errors.New("cache already exists or is unavailable")
++	}
++	if err = f.Close(); err != nil {
++		return err
++	}
++	db, err := bbolt.Open(path, 0600, &bbolt.Options{Timeout: time.Second, NoStatistics: true})
++	if err != nil {
++		return err
++	}
++	if err = db.Close(); err != nil {
++		return err
++	}
++	parent, err := os.Open(filepath.Dir(path))
++	if err != nil {
++		return err
++	}
++	defer parent.Close()
++	if err = parent.Sync(); err != nil {
++		return err
++	}
++	return WarrenCheck(path)
++}
+--- a/main.go
++++ b/main.go
+@@ -19,6 +19,7 @@
+ 	"github.com/metacubex/mihomo/component/age"
+ 	"github.com/metacubex/mihomo/component/generator"
+ 	"github.com/metacubex/mihomo/component/geodata"
++	"github.com/metacubex/mihomo/component/profile/cachefile"
+ 	"github.com/metacubex/mihomo/component/updater"
+ 	"github.com/metacubex/mihomo/config"
+ 	C "github.com/metacubex/mihomo/constant"
+@@ -32,6 +33,8 @@
+ )
+ 
+ var (
++	cacheCheck                    string
++	cacheInit                     string
+ 	version                       bool
+ 	testConfig                    bool
+ 	geodataMode                   bool
+@@ -58,6 +61,8 @@
+ }
+ 
+ func init() {
++	flag.StringVar(&cacheCheck, "warren-cache-check", "", "validate an existing cache without modification")
++	flag.StringVar(&cacheInit, "warren-cache-init", "", "exclusively initialize a new private cache")
+ 	flag.StringVar(&homeDir, "d", os.Getenv("CLASH_HOME_DIR"), "set configuration directory")
+ 	flag.StringVar(&configFile, "f", os.Getenv("CLASH_CONFIG_FILE"), "specify configuration file")
+ 	flag.StringVar(&configString, "config", os.Getenv("CLASH_CONFIG_STRING"), "specify base64-encoded configuration string")
+@@ -78,6 +83,22 @@
+ }
+ 
+ func main() {
++	if cacheCheck != "" || cacheInit != "" {
++		var err error
++		if cacheCheck != "" && cacheInit != "" {
++			err = fmt.Errorf("conflicting cache operations")
++		} else if cacheInit != "" {
++			err = cachefile.WarrenInit(cacheInit)
++		} else {
++			err = cachefile.WarrenCheck(cacheCheck)
++		}
++		if err != nil {
++			fmt.Fprintln(os.Stderr, "Cache validation failed")
++			os.Exit(4)
++		}
++		return
++	}
++
+ 	// Defensive programming: panic when code mistakenly calls net.DefaultResolver
+ 	net.DefaultResolver.PreferGo = true
+ 	net.DefaultResolver.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {

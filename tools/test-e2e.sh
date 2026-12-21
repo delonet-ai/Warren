@@ -31,6 +31,9 @@
 #   --local-ssh-port PORT Local port for Remote Admin SSH probe, default 2299
 #   --local-luci-port PORT Local port for Remote Admin LuCI probe, default 8099
 #   --remote-wait SEC     Remote Admin tunnel timeout, default 60
+#
+# P6 требует dig и curl на Mac/Linux, а также маршрут клиента к FakeIP
+# 198.18.0.0/15 через тестовый роутер. Тест не меняет маршрут автоматически.
 
 set -eu
 umask 077
@@ -38,6 +41,8 @@ umask 077
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 OS_DIR="$SCRIPT_DIR/os"
+# shellcheck disable=SC1091
+. "$SCRIPT_DIR/e2e-vless-probe.sh"
 
 # ── load defaults from .env; explicit CLI flags override them ───────────────
 env_file="$PROJECT_DIR/.env"
@@ -779,10 +784,10 @@ phase_verify_warren() {
     fail "P6: Роутер: HTTPS ya.ru недоступен"
   fi
 
-  if router_ssh "wget -qO /dev/null --timeout=10 https://google.com 2>/dev/null"; then
-    ok "P6: Роутер: HTTPS google.com (foreign трафик через VLESS) OK"
+  if e2e_probe_vless "$ROUTER_IP" instagram.com; then
+    ok "P6: LAN: instagram.com через FakeIP и тестовый роутер доступен по HTTPS"
   else
-    fail "P6: Роутер: HTTPS google.com недоступен (VLESS/Podkop не работает?)"
+    fail "P6: LAN-проверка VLESS не прошла: нужны dig/curl, FakeIP для instagram.com, маршрут к FakeIP через тестовый роутер и HTTPS"
   fi
 }
 

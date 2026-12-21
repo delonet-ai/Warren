@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "expected_candidate_hash": "REPLACE_WITH_CANDIDATE_HASH",
+  "lists": [
+    {
+      "id": "personal-ai",
+      "add": [
+        "another-llm.example.test"
+      ]
+    },
+    {
+      "id": "direct",
+      "remove": [
+        "example.org"
+      ]
+    }
+  ],
+  "select": [
+    {
+      "group": "aitools",
+      "member": "exit-ai"
+    }
+  ],
+  "full_device": false
+}

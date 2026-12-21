@@ -1,0 +1,162 @@
+{
+  "schema_version": 1,
+  "settings": {
+    "source_interfaces": [
+      "br-lan"
+    ],
+    "managed_sources": [
+      "192.0.2.42/32"
+    ],
+    "final_action": "direct",
+    "block_ipv6_on_source_interfaces": true,
+    "dns": {
+      "bootstrap_nameservers": [
+        "192.0.2.53"
+      ],
+      "nameservers": [
+        "192.0.2.53"
+      ]
+    }
+  },
+  "endpoints": [
+    {
+      "id": "exit-main",
+      "owner": "user",
+      "type": "vless-reality",
+      "server": "203.0.113.25",
+      "port": 443,
+      "credential_ref": "lab-main"
+    },
+    {
+      "id": "exit-ai",
+      "owner": "user",
+      "type": "vless-reality",
+      "server": "203.0.113.26",
+      "port": 443,
+      "credential_ref": "lab-ai"
+    }
+  ],
+  "groups": [
+    {
+      "id": "general",
+      "owner": "user",
+      "mode": "select",
+      "members": [
+        "exit-main"
+      ],
+      "on_unavailable": "block"
+    },
+    {
+      "id": "aitools",
+      "owner": "user",
+      "mode": "select",
+      "members": [
+        "exit-ai"
+      ],
+      "on_unavailable": "block"
+    }
+  ],
+  "lists": [
+    {
+      "id": "blocked",
+      "owner": "user",
+      "kind": "domain-suffix",
+      "path_ref": "blocked.txt"
+    },
+    {
+      "id": "direct",
+      "owner": "user",
+      "kind": "domain-suffix",
+      "path_ref": "direct.txt"
+    },
+    {
+      "id": "proxy",
+      "owner": "user",
+      "kind": "domain-suffix",
+      "path_ref": "proxy.txt"
+    },
+    {
+      "id": "proxy-ip",
+      "owner": "user",
+      "kind": "ipv4-cidr",
+      "path_ref": "proxy-ip.txt"
+    },
+    {
+      "id": "aitools",
+      "owner": "profiles",
+      "kind": "domain-suffix",
+      "path_ref": "aitools.txt"
+    },
+    {
+      "id": "personal-ai",
+      "owner": "user",
+      "kind": "domain-suffix",
+      "path_ref": "personal-ai.txt"
+    }
+  ],
+  "rules": [
+    {
+      "id": "blocked",
+      "owner": "user",
+      "phase": "block",
+      "order": 10,
+      "list_ref": "blocked",
+      "action": "block"
+    },
+    {
+      "id": "direct",
+      "owner": "user",
+      "phase": "exclusion",
+      "order": 20,
+      "list_ref": "direct",
+      "action": "direct"
+    },
+    {
+      "id": "proxy",
+      "owner": "user",
+      "phase": "normal",
+      "order": 30,
+      "list_ref": "proxy",
+      "action": "route",
+      "group_ref": "general"
+    },
+    {
+      "id": "proxy-ip",
+      "owner": "user",
+      "phase": "normal",
+      "order": 40,
+      "list_ref": "proxy-ip",
+      "action": "route",
+      "group_ref": "general"
+    },
+    {
+      "id": "aitools",
+      "owner": "profiles",
+      "phase": "priority",
+      "order": 10,
+      "list_ref": "aitools",
+      "action": "route",
+      "group_ref": "aitools"
+    },
+    {
+      "id": "personal-ai",
+      "owner": "user",
+      "phase": "priority",
+      "order": 11,
+      "list_ref": "personal-ai",
+      "action": "route",
+      "group_ref": "aitools"
+    },
+    {
+      "id": "device",
+      "owner": "user",
+      "phase": "device",
+      "order": 10,
+      "source_cidrs": [
+        "192.0.2.42/32"
+      ],
+      "action": "route",
+      "group_ref": "general"
+    }
+  ]
+}
