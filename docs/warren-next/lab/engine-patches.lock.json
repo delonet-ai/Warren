@@ -1,0 +1,35 @@
+{
+  "lock_version": 1,
+  "checked_on": "2026-12-10",
+  "scope": "isolated-lab-only",
+  "upstream": "https://github.com/MetaCubeX/mihomo",
+  "source_commit": "0455d0d28c4526937380505153e65a843d8612e8",
+  "version": "v1.19.34-warren.2",
+  "go_version": "go1.26.11",
+  "source_archive": {
+    "url": "https://codeload.github.com/MetaCubeX/mihomo/tar.gz/0455d0d28c4526937380505153e65a843d8612e8",
+    "sha256": "db0cc4145fe4024e9c2386bd4768bf23a69c8789610d56d7243819e2f77c0cfe"
+  },
+  "patch": "tools/mihomo-lab/patches/0001-fakeip-atomic-checkpoint.patch",
+  "inputs_sha256": {
+    "tools/mihomo-lab/patches/0001-fakeip-atomic-checkpoint.patch": "a3c71f259a1fc1b2979efcde94d6acbecef38e5ef07ab2ea12a442b11e9fae8d",
+    "tools/mihomo-lab/fixtures/fakeip-crash_test.go": "ec43a67815ccdbf93f88eabe8bec3e95d08278381321e93f8675d15a253dbefc",
+    "tools/mihomo-lab/fixtures/dns-fakeip-error_test.go": "ff03e1e929370dff450c0931245684d52b279da0d940bb013f8142a54ab07b5b",
+    "tools/mihomo-lab/build-patched.Dockerfile": "a9c34bed9f23660c471a13d8d2173dc1e9834245cb585d97f5048de68c11c962",
+    "tools/mihomo-lab/patches/0002-cache-validation.patch": "94d43169dd94543fbd9713b422a389cb6bf0e4f781495480b72fa73fe7f9218d",
+    "tools/mihomo-lab/fixtures/cache-integrity_test.go": "d20aa5c4fc6473796dc638473cc3753337a4194826517bd4c530c14b5e3b9f17"
+  },
+  "test_fixtures": {
+    "tools/mihomo-lab/fixtures/fakeip-crash_test.go": "component/fakeip/warren_crash_test.go",
+    "tools/mihomo-lab/fixtures/dns-fakeip-error_test.go": "dns/warren_error_test.go"
+  },
+  "provenance_limits": [
+    "Archive pinned by commit URL and observed SHA256 over HTTPS; no independent source attestation.",
+    "Custom build uses source CA bundle without the release workflow CA replacement.",
+    "Not an official upstream release or a production-approved package."
+  ],
+  "cache_patch": "tools/mihomo-lab/patches/0002-cache-validation.patch",
+  "patched_test_fixtures": {
+    "tools/mihomo-lab/fixtures/cache-integrity_test.go": "component/profile/cachefile/warren_integrity_test.go"
+  }
+}

@@ -75,6 +75,10 @@ Architecture map: [INDEX.md](INDEX.md).
 
 - `warren_openwrt_family`, `warren_openwrt_family_supported`, `warren_openwrt_release_graceful`, `warren_expected_pkg_manager_for_release`, `warren_check_pkg_manager_matches_openwrt`, `warren_awg_release_family`, `warren_podkop_install_url_default`, `warren_versions_apply_defaults`, `warren_awg_protocol_version_for_release`, `warren_awg_packages_for_protocol`, `warren_awg_release_base_url`, `warren_awg_package_extensions_for_pm`, `warren_awg_pkg_postfix_for`, `warren_awg_patch_number`, `warren_awg_candidate_releases`, `warren_awg_probe_url`, `warren_awg_resolve_package_url`, `warren_awg_release_has_packages`, `warren_openwrt_release_kernel`, `warren_awg_fallback_kernel_matches`, `warren_awg_select_release`, `warren_xray_pin_for_machine`, `warren_version_policy_summary`
 
+## lib/vps.sh
+
+- `vps_progress_stage`, `vps_progress_line`, `vps_step_start`, `vps_step_done`, `ensure_vps_prereqs`, `collect_vps_inputs`, `vps_resolve_location`, `vps_forget_root_password`, `print_vps_summary`, `collect_vps_facts`, `run_vps_flow`
+
 ## lib/vps_3xui.sh
 
 - `json_get_string`, `json_has_success_true`, `json_get_number`, `json_get_first_string`, `vps_remote_state_dir`, `vps_remote_artifact_file`, `vps_local_artifact_cache`, `is_3xui_installed`, `upgrade_vps_packages`, `install_3xui`, `pin_3xui_xray_core`, `configure_3xui_admin`, `normalize_panel_base_path`, `refresh_3xui_panel_settings`, `wait_for_3xui_panel`, `collect_3xui_access_info`, `collect_3xui_api_token`, `ensure_3xui_api_token`, `login_3xui_api`
@@ -90,10 +94,6 @@ Architecture map: [INDEX.md](INDEX.md).
 ## lib/vps_ssh.sh
 
 - `vps_key_file`, `vps_ssh_local_timeout`, `vps_is_dropbear_ssh`, `vps_ssh_password_timeout`, `vps_ssh_password`, `vps_ssh_key_timeout`, `vps_ssh_key`, `vps_ssh_timeout`, `vps_ssh`, `vps_write_remote_file`, `probe_vps_access`, `exchange_vps_keys`, `vps_detect_location`, `detect_vps_os`
-
-## lib/vps.sh
-
-- `vps_progress_stage`, `vps_progress_line`, `vps_step_start`, `vps_step_done`, `ensure_vps_prereqs`, `collect_vps_inputs`, `vps_resolve_location`, `vps_forget_root_password`, `print_vps_summary`, `collect_vps_facts`, `run_vps_flow`
 
 ## lib/watchdog.sh
 
@@ -123,6 +123,26 @@ Architecture map: [INDEX.md](INDEX.md).
 
 - `now_epoch`, `log`, `safe_text`, `hash_text`, `sha256_text`, `config_value`, `config_number`, `load_config`, `ensure_state_dir`, `endpoint_candidates`, `split_endpoint`, `ssh_base`, `helper_call`, `current_pid`, `pid_is_alive`, `discover_tunnel_pid`, `ports_from_file`, `stop_tunnel`, `write_last_poll`, `tunnel_running`, `start_tunnel`, `report_status`, `poll_once`, `daemon_loop`
 
+## payload/warren-routing-core.init
+
+- `start_service`, `stop_service`
+
+## payload/warren-routing-engine.init
+
+- `start_service`
+
+## payload/warren-routing-firewall-stop
+
+- `wrf_close_forwarding`
+
+## payload/warren-routing-guard.init
+
+- `start`
+
+## payload/warren-routing-lab.init
+
+- `start_service`, `stop_service`
+
 ## payload/warren-tg-bot
 
 - `log`, `load_config`, `shell_quote_value`, `save_bound_chat`, `jq_string`, `button_obj`, `send_message`, `send_keyboard`, `send_document`, `send_photo`, `answer_callback`, `delete_message`, `main_keyboard`, `ip_main_keyboard`, `back_keyboard`, `amz_menu_keyboard`, `restart_podkop`, `amz_apply_network`, `amz_server_ready`, `amz_interface_running`, `amz_require_ready_text`, `amz_validate_client_name`, `amz_peer_sections`, `amz_find_section_by_name`, `amz_client_exists`, `amz_uci_get`, `amz_load_server_params`, `amz_next_free_ip32`, `amz_obfuscation_defaults`, `amz_create_config`, `amz_create_client`, `amz_refresh_cache`, `amz_client_count`, `amz_has_clients`, `amz_list_text`, `amz_pick_keyboard`, `amz_name_by_index`, `amz_conf_file_by_index`, `amz_qos_remove_client`, `amz_qos_apply_after_delete`, `amz_delete_by_index`, `normalize_domain`, `valid_domain`, `valid_ip_or_cidr`, `uci_list_has`, `add_domain_to_section`, `ip_list_meta`, `ip_list_values`, `ip_list_count`, `add_ip_to_list`, `delete_ip_from_list`, `format_ip_list`, `ip_list_keyboard`, `ip_list_text`, `endpoint_label`, `seed_endpoints`, `list_endpoints`, `endpoint_count`, `add_endpoint`, `delete_endpoint`, `use_endpoint`, `use_auto_endpoint`, `endpoint_choose_keyboard`, `endpoint_editor_keyboard`, `endpoint_delete_keyboard`, `refresh_report_cache`, `latest_vps_report`, `vps_report_value`, `tg_vps_report_summary_text`, `show_latest_vps_report`, `endpoint_add_keyboard`, `add_report_endpoint`, `corp_available`, `corp_require_text`, `strip_ansi`, `corp_run`, `corp_is_up`, `corp_has_seed`, `corp_state_label`, `corp_dns_names`, `corp_dns_block`, `corp_dns_bound`, `corp_dns_count`, `corp_allow_values`, `corp_allow_count`, `corp_allow_add`, `corp_allow_del`, `corp_menu_keyboard`, `corp_cert_keyboard`, `corp_up_confirm_keyboard`, `corp_dns_keyboard`, `corp_allow_keyboard`, `corp_dns_text`, `corp_allow_text`, `corp_do_up`, `show_corp_menu`, `show_corp_status`, `show_corp_dns`, `show_corp_allow`, `corp_dns_add_name`, `corp_dns_del_index`, `status_text`, `help_text`, `pending_file`, `set_pending`, `get_pending`, `clear_pending`, `show_main_menu`, `show_endpoint_choose`, `show_endpoint_editor`, `show_amz_menu`, `show_amz_list`, `show_amz_picker`, `show_ip_main`, `show_ip_list`, `handle_pending_text`, `handle_command`, `handle_callback`, `updates_tsv_filter`, `process_updates`
@@ -141,15 +161,23 @@ Architecture map: [INDEX.md](INDEX.md).
 
 ## tests/run.sh
 
-- `pass`, `fail_test`, `assert_eq`, `assert_success`, `assert_failure`, `reality_payload_accepts_sing_box`, `runtime_state_set`, `podkop_init_running`, `podkop_engine_running`, `podkop_config_ok`, `podkop_rules_active`, `podkop_nft_active`, `podkop_engine_seen_in_proc`, `registry_handlers_exist`, `registry_menu_unique`, `luci_modes_registered`, `registry_dispatches_service`, `menu_submenu_saves_service_mode`, `settings_tool`, `settings_build_snapshot`, `settings_no_secrets_in_snapshot`, `settings_commands`, `settings_plan_reports_diff`, `retry_recovers_after_temporary_failure`, `wget_timeout_flags`, `inet_waits_for_wan`, `awg_stub_wget`, `awg_select`, `retry_rejects_tampered_payload`, `skip_hash_check_allows_dev_payload`, `forget_vps_password_after_success`, `remote_agent_config_is_data`, `watchdog_recovers_engine`, `watchdog_waits_after_boot`, `watchdog_skips_self_recovered_podkop`, `watchdog_stops_after_three_failures`, `corp_bot_env`, `corp_unbound_env`, `corp_run_captures_output_and_code`, `corp_dns_del_uses_the_name_behind_the_index`, `corp_dns_add_rejects_a_bare_word`, `corp_available_follows_the_vivpn_binary`, `every_corp_button_has_a_handler`, `corp_cert_offers_accept_only_when_verified`, `parse_update_field`, `awg_env`, `awg_generated_ok`, `awg_generator_holds_constraints`, `awg_rand_spreads`, `awg_legacy_is_wg`, `awg_generated_not_wg`, `awg_params_from_uci`, `awg_fresh_alloc`, `awg_rotate_rewrites_conf`, `tg_awg_env`, `vless_link_carries_location`, `pk_env`, `pk_db`, `pk_get`, `pk_domain_count`, `settings_text_tool`, `settings_text_restore`, `xray_pin_has_sha`, `payload_file_is_private`, `scratch_cleanup_covers_secrets`, `random_material_sane`, `random_token_sane`, `parse_keypair`
+- `pass`, `fail_test`, `assert_eq`, `assert_success`, `assert_failure`, `e2e_probe_case`, `reality_payload_accepts_sing_box`, `runtime_state_set`, `podkop_init_running`, `podkop_engine_running`, `podkop_config_ok`, `podkop_rules_active`, `podkop_nft_active`, `podkop_engine_seen_in_proc`, `registry_handlers_exist`, `registry_menu_unique`, `luci_modes_registered`, `registry_dispatches_service`, `menu_submenu_saves_service_mode`, `settings_tool`, `settings_build_snapshot`, `settings_no_secrets_in_snapshot`, `settings_commands`, `settings_plan_reports_diff`, `retry_recovers_after_temporary_failure`, `wget_timeout_flags`, `inet_waits_for_wan`, `awg_stub_wget`, `awg_select`, `retry_rejects_tampered_payload`, `skip_hash_check_allows_dev_payload`, `forget_vps_password_after_success`, `remote_agent_config_is_data`, `watchdog_recovers_engine`, `watchdog_waits_after_boot`, `watchdog_skips_self_recovered_podkop`, `watchdog_stops_after_three_failures`, `corp_bot_env`, `corp_unbound_env`, `corp_run_captures_output_and_code`, `corp_dns_del_uses_the_name_behind_the_index`, `corp_dns_add_rejects_a_bare_word`, `corp_available_follows_the_vivpn_binary`, `corp_state_protocol_cases`, `every_corp_button_has_a_handler`, `corp_cert_offers_accept_only_when_verified`, `parse_update_field`, `awg_env`, `awg_generated_ok`, `awg_generator_holds_constraints`, `awg_rand_spreads`, `awg_legacy_is_wg`, `awg_generated_not_wg`, `awg_params_from_uci`, `awg_fresh_alloc`, `awg_rotate_rewrites_conf`, `tg_awg_env`, `vless_link_carries_location`, `pk_env`, `pk_db`, `pk_get`, `pk_domain_count`, `settings_text_tool`, `settings_text_restore`, `xray_pin_has_sha`, `payload_file_is_private`, `scratch_cleanup_covers_secrets`, `random_material_sane`, `random_token_sane`, `parse_keypair`
 
 ## tools/build-router-upload.sh
+
+_no functions_
+
+## tools/check-core.sh
 
 _no functions_
 
 ## tools/check.sh
 
 _no functions_
+
+## tools/e2e-vless-probe.sh
+
+- `e2e_probe_resolve`, `e2e_probe_gateway`, `e2e_probe_https`, `e2e_probe_vless`
 
 ## tools/gen-index.sh
 

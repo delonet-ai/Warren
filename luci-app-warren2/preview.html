@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Warren 2.0 · Интерактивный макет</title>
+<style>body{background:#e6ebf2;margin:0;padding:clamp(0px,2vw,28px)}#panel{max-width:1290px;margin:auto}@media(max-width:650px){body{padding:0}}.scenes{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:0 auto 14px;max-width:1290px;font:13px/1.5 -apple-system,BlinkMacSystemFont,sans-serif;color:#40566e}
+.scenes b{margin-right:8px}.scenes a{color:#284260;padding:6px 11px;background:#f5f7fc;border-radius:8px;text-decoration:none}.scenes a[aria-current]{color:white;background:#234269}
+@media(max-width:650px){.scenes{padding:10px;font-size:12px;margin-bottom:0}}
+</style>
+<nav class="scenes"><b>Сценарий</b>
+<a href="#portal">С нуля</a><a href="#wizard">Профиль</a><a href="#home">Рабочая сеть</a><a href="#setup">Первый запуск</a><a href="#ai">Отказ AItools</a><a href="#wan">Потеря WAN</a>
+</nav>
+<div id="panel"></div>
+<script src="panel.js"></script>
+<script>
+const demo={
+    schema:1, enabled:true, sequence:7, revision:25, plan_revision:25, aligned:true,
+    runtime_healthy:true, observation_valid:true, boot_protection_valid:true, protection:'active',
+    capture_present:true, engine_ready:true, cache_identity_valid:true, guard_present:true,
+    fw4_present:true, wan_up:true, conflicts:0, priority_gate:'enabled', last:'committed',
+    core:'0.2.1',engine:'v1.19.34-warren.2',interfaces:['br-lan'],managed_sources:['192.0.2.42/32'],
+    probe_group:'general',priority_group:'aitools',
+    groups:[{id:'general',mode:'urltest',members:['berlin-01','helsinki-02','oslo-03']},
+        {id:'aitools',mode:'select',members:['singapore-01']}],
+    selected:{general:'helsinki-02',aitools:'singapore-01'},
+    via:{'berlin-01':'bridge','helsinki-02':'bridge','oslo-03':'bridge'},
+    lists:[],rules:[]
+};
+const items=[
+    ['block','blocked','domain-exact',3],['exclusion','direct','domain-suffix',87],
+    ['priority','ai-services','domain-suffix',128],['priority','voice-ip','ipv4-cidr',859],
+    ['priority','ai-personal','domain-exact',6],['normal','community','domain-suffix',953],
+    ['normal','media','domain-suffix',125],['normal','personal','domain-exact',43],
+    ['normal','networks','ipv4-cidr',25]
+];
+for(const [phase,id,kind,count] of items){
+    demo.lists.push({id,kind,count});
+    demo.rules.push({phase,id,list:id,group:phase==='priority'?'aitools':phase==='normal'?'general':'',
+        action:phase==='block'?'block':phase==='exclusion'?'direct':'route'});
+}
+window.addEventListener('hashchange',()=>location.reload());
+document.querySelector('a[href="'+(['#portal','#wizard','#setup','#ai','#wan'].includes(location.hash)?location.hash:'#home')+'"]').setAttribute('aria-current','page');
+const fresh=location.hash==='#setup';
+let model=fresh?{...demo,setup:true,revision:1,plan_revision:1,enabled:false,aligned:false,protection:'disabled',priority_gate:'unknown',
+    guard_present:false,engine_ready:false,runtime_healthy:false,cache_identity_valid:false,capture_present:false,boot_protection_valid:false,selected:{},last:''}:demo;
+if(location.hash==='#ai')model={...demo,priority_gate:'blocked'};
+if(location.hash==='#wan')model={...demo,wan_up:false,runtime_healthy:false,priority_gate:'unknown',capture_present:false,selected:{},forwarding_fallback_closed:true};
+if(location.hash==='#portal')model={schema:1,portal:true,next:'expand',status:'ready',free_kb:54300};
+if(location.hash==='#wizard')model={schema:1,fresh:true,setup:true,sequence:0,revision:0,lan:'192.0.2.1',prefix:'192.0.2.0/24'};
+let pending;
+const sampleLists=new Map(demo.lists.map(x=>[x.id,Array.from({length:x.count},(_,k)=>'site'+k+'.example.org')]));
+const ipSets={dns:'1.1.1.1',upstream:'1.1.1.1',general:['203.0.113.25'],ai:['203.0.113.26']};
+// Local navigation fixture only. No persistence, network or real credentials.
+async function previewPlan(payload){
+    const c=JSON.parse(payload);
+    const next=model.fresh?{...demo,setup:true,enabled:false,fresh:false,aligned:false,protection:'disabled',
+        groups:[],via:{},priority_group:'',selected:{},lists:[],rules:[],managed_sources:[c.client+'/32'],
+        runtime_healthy:false,capture_present:false,boot_protection_valid:false,guard_present:false}:structuredClone(model);
+    next.revision=next.plan_revision=model.revision+1;next.sequence=model.sequence+1;
+    const lists=new Map(sampleLists),ips=structuredClone(ipSets);
+    if(c.dns){ips.dns=c.dns;ips.upstream=c.upstream||c.dns;}
+    for(const e of c.exits||[]){
+        if(e.remove){
+            next.groups.forEach(g=>g.members=g.members.filter(x=>x!==e.id));delete next.via[e.id];continue;
+        }
+        if(e.group==='transit')continue;
+        const id=e.group==='ai'?'aitools':'general';
+        if(id==='aitools')next.priority_group=id;
+        let g=next.groups.find(x=>x.id===id);
+        if(!g){g={id,members:[],mode:'select'};next.groups.push(g);}
+        if(!g.members.includes(e.id))g.members.push(e.id);
+        if(e.via)next.via[e.id]=e.via;else delete next.via[e.id];
+    }
+    for(const x of c.groups||[]){
+        ips[x.group]=x.allowed;
+        const g=next.groups.find(v=>v.id===(x.group==='ai'?'aitools':'general'));
+        if(x.mode){g.mode=x.mode;g.interval_seconds=x.interval_seconds;g.timeout_ms=x.timeout_ms;}
+        if(x.member)g.members=[x.member,...g.members.filter(id=>id!==x.member)];
+    }
+    for(const x of c.lists||[]){
+        if(x.op==='delete'){
+            next.lists=next.lists.filter(l=>l.id!==x.id);next.rules=next.rules.filter(r=>r.list!==x.id);lists.delete(x.id);continue;
+        }
+        if(x.op==='create'){
+            next.lists.push({id:x.id,kind:x.kind});
+            next.rules.push({id:x.id,list:x.id,phase:x.phase,group:x.phase==='priority'?'aitools':'general',
+                action:({block:'block',exclusion:'direct'})[x.phase]||'route'});
+        }
+        const old=lists.get(x.id)||[],rows=x.text.split(/\r?\n/).filter(Boolean);
+        lists.set(x.id,x.op==='remove'?old.filter(v=>!rows.includes(v)):x.op==='add'?[...old,...rows]:rows);
+        next.lists.find(l=>l.id===x.id).count=lists.get(x.id).length;
+    }
+    if(c.full!=null)next.rules=next.rules.filter(x=>x.phase!=='device');
+    if(c.full)next.rules.push({id:'device',phase:'device',action:'route',group:'general'});
+    pending={next,lists,ips};
+    return {...next,token:'preview',apply:!!model.enabled};
+}
+mountWarren(document.getElementById('panel'),{
+    preview:true,css:'panel.css',overview:async()=>({...model,editable:true}),
+    expand:async()=>{model={...model,next:'install',free_kb:14332000};return {accepted:true};},
+    install:async()=>{model={schema:1,fresh:true,setup:true,sequence:0,revision:0,lan:'192.0.2.1',prefix:'192.0.2.0/24'};return {accepted:true};},
+    prepare:previewPlan,
+    entries:async(seq,id,start)=>id?{entries:sampleLists.get(id).slice(start,start+60),next:Math.min(sampleLists.get(id).length,start+60),total:sampleLists.get(id).length}:ipSets,
+    commit:async()=>{
+        model=pending.next;Object.assign(ipSets,pending.ips);sampleLists.clear();
+        pending.lists.forEach((v,k)=>sampleLists.set(k,v));pending=null;
+        return {saved:true};
+    },
+    start:async()=>model={...demo,...model,editable:true,enabled:true,setup:false,aligned:true,priority_gate:model.priority_group?'enabled':'unused',engine_ready:true,cache_identity_valid:true,protection:'active',runtime_healthy:true,capture_present:true,guard_present:true,boot_protection_valid:true},
+    explain:async(domain,ip)=>{
+        const name=domain.toLowerCase();
+        const r=name==='blocked.test'?0:name==='direct.test'?1:/^(.*\.)?(openai\.com|chatgpt\.com|claude\.ai)$/.test(name)?2:
+            ip==='203.0.113.20'?3:name==='github.com'?5:-1;
+        const v=demo.rules[r];
+        return {plan_revision:model.plan_revision,decision:v?{state:'matched',rule_id:v.id,group_ref:v.group,action:v.action,reason:'Совпадение в учебном примере.'}:
+            {state:'unknown',reason:'В демо попробуйте chatgpt.com, github.com, direct.test или blocked.test.'}};
+    }
+});
+</script>
+</html>

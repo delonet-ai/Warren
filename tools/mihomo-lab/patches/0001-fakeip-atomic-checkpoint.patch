@@ -1,0 +1,133 @@
+--- a/component/fakeip/pool.go
++++ b/component/fakeip/pool.go
+@@ -7,6 +7,7 @@
+ 	"sync"
+ 
+ 	"github.com/metacubex/mihomo/component/profile/cachefile"
++	"github.com/metacubex/mihomo/log"
+ 
+ 	"go4.org/netipx"
+ )
+@@ -50,6 +51,15 @@
+ 		return ip
+ 	}
+ 
++	if s, ok := p.store.(*cachefileStore); ok {
++		ip, cycle := p.next()
++		if err := s.cache.PutMapping(host, ip, offsetKey, cycleKey, cycle); err != nil {
++			log.Warnln("[FakeIP] allocation was not persisted: %s", err.Error())
++			return netip.Addr{}
++		}
++		p.offset, p.cycle = ip, cycle
++		return ip
++	}
+ 	ip := p.get(host)
+ 	p.store.PutByHost(host, ip)
+ 	return ip
+@@ -102,13 +112,16 @@
+ 	}
+ }
+ 
++func (p *Pool) next() (netip.Addr, bool) {
++	offset, cycle := p.offset.Next(), p.cycle
++	if !offset.Less(p.last) {
++		cycle = true
++		offset = p.first
++	}
++	return offset, cycle
++}
+ func (p *Pool) get(host string) netip.Addr {
+-	p.offset = p.offset.Next()
+-
+-	if !p.offset.Less(p.last) {
+-		p.cycle = true
+-		p.offset = p.first
+-	}
++	p.offset, p.cycle = p.next()
+ 
+ 	if p.cycle || p.store.Exist(p.offset) {
+ 		p.store.DelByIP(p.offset)
+@@ -128,6 +141,8 @@
+ }
+ 
+ func (p *Pool) StoreState() {
++	p.mux.Lock()
++	defer p.mux.Unlock()
+ 	if s, ok := p.store.(*cachefileStore); ok {
+ 		s.PutByHost(offsetKey, p.offset)
+ 		if p.cycle {
+--- a/component/profile/cachefile/fakeip.go
++++ b/component/profile/cachefile/fakeip.go
+@@ -1,6 +1,8 @@
+ package cachefile
+ 
+ import (
++	"bytes"
++	"errors"
+ 	"net/netip"
+ 
+ 	"github.com/metacubex/mihomo/log"
+@@ -118,3 +120,37 @@
+ 	})
+ 	return err
+ }
++
++// PutMapping commits the bidirectional mapping and allocator checkpoint together.
++// A DNS reply must not expose a new address before this transaction succeeds.
++func (c *FakeIpStore) PutMapping(host string, ip netip.Addr, offsetKey, cycleKey string, cycle bool) error {
++	if c.DB == nil {
++		return errors.New("fake-ip persistence unavailable")
++	}
++	address := ip.AsSlice()
++	return c.DB.Batch(func(t *bbolt.Tx) error {
++		b, err := t.CreateBucketIfNotExists(c.bucketName)
++		if err != nil {
++			return err
++		}
++		if old := b.Get(address); len(old) > 0 && !bytes.Equal(old, []byte(host)) {
++			if err = b.Delete(old); err != nil {
++				return err
++			}
++		}
++		if old := b.Get([]byte(host)); len(old) > 0 && !bytes.Equal(old, address) {
++			if err = b.Delete(old); err != nil {
++				return err
++			}
++		}
++		for _, entry := range [][2][]byte{{address, []byte(host)}, {[]byte(host), address}, {[]byte(offsetKey), address}} {
++			if err = b.Put(entry[0], entry[1]); err != nil {
++				return err
++			}
++		}
++		if cycle {
++			return b.Put([]byte(cycleKey), address)
++		}
++		return b.Delete([]byte(cycleKey))
++	})
++}
+--- a/dns/middleware.go
++++ b/dns/middleware.go
+@@ -163,6 +163,11 @@
+ 					return handleMsgWithEmptyAnswer(r), nil
+ 				}
+ 				ip := fakePool.Lookup(host)
++				if !ip.IsValid() {
++					msg := r.Copy()
++					msg.SetRcode(r, D.RcodeServerFailure)
++					return msg, nil
++				}
+ 				rr = &D.A{
+ 					Hdr: D.RR_Header{Name: q.Name, Rrtype: D.TypeA, Class: D.ClassINET, Ttl: dnsDefaultTTL},
+ 					A:   ip.AsSlice(),
+@@ -172,6 +177,11 @@
+ 					return handleMsgWithEmptyAnswer(r), nil
+ 				}
+ 				ip := fakePool6.Lookup(host)
++				if !ip.IsValid() {
++					msg := r.Copy()
++					msg.SetRcode(r, D.RcodeServerFailure)
++					return msg, nil
++				}
+ 				rr = &D.AAAA{
+ 					Hdr:  D.RR_Header{Name: q.Name, Rrtype: D.TypeAAAA, Class: D.ClassINET, Ttl: dnsDefaultTTL},
+ 					AAAA: ip.AsSlice(),

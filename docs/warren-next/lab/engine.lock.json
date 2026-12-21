@@ -1,0 +1,62 @@
+{
+  "lock_version": 1,
+  "checked_on": "2026-12-05",
+  "scope": "isolated-lab-only",
+  "upstream": "https://github.com/MetaCubeX/mihomo",
+  "version": "v1.19.34",
+  "source_commit": "0455d0d28c4526937380505153e65a843d8612e8",
+  "release_url": "https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.34",
+  "build_run_url": "https://github.com/MetaCubeX/mihomo/actions/runs/42974987698",
+  "artifact": {
+    "name": "mihomo-linux-arm64-v1.19.34.gz",
+    "url": "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.34/mihomo-linux-arm64-v1.19.34.gz",
+    "size": 20684679,
+    "sha256": "daaf78a6240a282cdfd75bcbf98fe321f6bd52765cc29e79f344191198f0b50f",
+    "binary_sha256": "022da41e03ce70641a2f50c485b4f69ade8f1c7aeeece2cf1ec45c614a029441",
+    "binary_size": 57344126,
+    "go_version": "go1.26.11",
+    "goos": "linux",
+    "goarch": "arm64",
+    "cgo_enabled": "0",
+    "vcs_modified": "true"
+  },
+  "lab_toolchain": {
+    "go_version": "go1.27.4",
+    "source": "https://go.dev/dl/?mode=json"
+  },
+  "openwrt_target": {
+    "version": "25.12.6",
+    "target": "rockchip/armv8",
+    "device": "friendlyarm,nanopi-r5s",
+    "package_arch": "aarch64_generic",
+    "kernel": "6.12.112",
+    "profiles_url": "https://downloads.openwrt.org/releases/25.12.6/targets/rockchip/armv8/profiles.json",
+    "sdk_url": "https://downloads.openwrt.org/releases/25.12.6/targets/rockchip/armv8/openwrt-sdk-25.12.6-rockchip-armv8_gcc-14.3.0_musl.Linux-x86_64.tar.zst",
+    "sdk_sha256": "2a45cbfa7e6cce588d006039205afba03bd242e90d2df4dc442920716a642ce0",
+    "checksums_url": "https://downloads.openwrt.org/releases/25.12.6/targets/rockchip/armv8/sha256sums"
+  },
+  "provenance_limits": [
+    "Digest получен из GitHub Release API; это закрепление доверенного источника и целостности, не независимая аттестация.",
+    "Build metadata совпадает с source_commit, но не является криптографическим доказательством происхождения.",
+    "vcs.modified=true: workflow заменяет CA bundle перед сборкой. Полный diff сборочной среды и воспроизводимость не проверены.",
+    "Причина содержимого default-ветки main неизвестна. Источник закреплён по commit/tag и workflow, а не по HEAD/main.",
+    "SDK выбран по опубликованным profiles/sha256sums, архив SDK этим стендом не скачивается и не исполняется.",
+    "Реальное устройство, его прошивка и аппаратная совместимость ещё не проверены."
+  ],
+  "xray_fixture": {
+    "version": "v25.12.8",
+    "source_commit": "81f8f398c7b2b845853b1e85087c6122acc6db0b",
+    "module_path": "github.com/xtls/xray-core/main",
+    "name": "Xray-linux-arm64-v8a.zip",
+    "url": "https://github.com/XTLS/Xray-core/releases/download/v25.12.8/Xray-linux-arm64-v8a.zip",
+    "size": 18789967,
+    "sha256": "fdffb733313d784afea143e6bd3fd6ad7d521fb337e966a0e042bb823172309e",
+    "binary_sha256": "ba16228204677e6c1db1de36c18f4f13a9feceb7c77e56d5f0aef8d3713e28fd",
+    "binary_size": 32309396,
+    "go_version": "go1.25.5",
+    "goos": "linux",
+    "goarch": "arm64",
+    "cgo_enabled": "0",
+    "provenance_note": "Архив совпадает с текущим пином Warren и GitHub Release API; встроенной vcs.revision нет. Только локальная серверная фикстура."
+  }
+}

@@ -1,0 +1,41 @@
+#!/bin/sh
+# Stock init's firewall stop calls fw4 flush, which deletes every nft table.
+wrf_root=/etc/warren/routing-generations/boot
+
+wrf_close_forwarding() {
+  printf '0\n' > /proc/sys/net/ipv4/ip_forward || return 1
+  printf '0\n' > /proc/sys/net/ipv6/conf/all/forwarding || return 1
+  printf '0\n' > /proc/sys/net/ipv6/conf/default/forwarding || return 1
+  [ "$(cat /proc/sys/net/ipv4/ip_forward)" = 0 ] &&
+    [ "$(cat /proc/sys/net/ipv6/conf/all/forwarding)" = 0 ] &&
+    [ "$(cat /proc/sys/net/ipv6/conf/default/forwarding)" = 0 ]
+}
+
+if [ ! -f "$wrf_root/manifest.json" ]; then
+  exec fw4 flush
+fi
+wrf_phase=$(jsonfilter -i "$wrf_root/manifest.json" -e '@.phase') || {
+  wrf_close_forwarding
+  exit 1
+}
+case "$wrf_phase" in
+  disarmed) exec fw4 flush ;;
+  armed|preparing)
+    wrf_close_forwarding || exit 1
+    umask 077
+    mkdir -p /var/run/warren-w3 || exit 1
+    [ ! -L /var/run/warren-w3 ] || exit 1
+    chmod 700 /var/run/warren-w3 || exit 1
+    [ ! -L /var/run/warren-w3/firewall-stop.lock ] || exit 1
+    exec 9>/var/run/warren-w3/firewall-stop.lock
+    flock -x 9 || exit 1
+    [ ! -L /var/run/warren-w3/firewall.stopped ] || exit 1
+    printf 'stopped\n' > /var/run/warren-w3/firewall.stopped || exit 1
+    fw4 flush || exit 1
+    nft -f "$wrf_root/guard.nft" || {
+      printf '%s\n' 'Warren: firewall остановлен, kernel forwarding остаётся закрыт.' >&2
+      exit 1
+    }
+    ;;
+  *) wrf_close_forwarding; exit 1 ;;
+esac

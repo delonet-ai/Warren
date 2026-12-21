@@ -1,0 +1,129 @@
+{
+  "schema_version": 1,
+  "settings": {
+    "source_interfaces": [
+      "br-lan"
+    ],
+    "managed_sources": [
+      "192.0.2.0/24"
+    ],
+    "final_action": "direct",
+    "block_ipv6_on_source_interfaces": true,
+    "dns": {
+      "bootstrap_nameservers": ["192.0.2.53"],
+      "nameservers": ["192.0.2.53"]
+    }
+  },
+  "endpoints": [
+    {
+      "id": "exit-main",
+      "owner": "user",
+      "type": "vless-reality",
+      "server": "main-vps.example.test",
+      "port": 443,
+      "credential_ref": "lab-main"
+    },
+    {
+      "id": "exit-ai",
+      "owner": "user",
+      "type": "vless-reality",
+      "server": "llm-vps.example.test",
+      "port": 443,
+      "credential_ref": "lab-ai"
+    }
+  ],
+  "groups": [
+    {
+      "id": "general",
+      "owner": "profiles",
+      "mode": "urltest",
+      "probe_url": "https://probe.example.test/health",
+      "members": [
+        "exit-main"
+      ],
+      "on_unavailable": "block"
+    },
+    {
+      "id": "priority-exit",
+      "owner": "profiles",
+      "mode": "select",
+      "members": [
+        "exit-ai"
+      ],
+      "on_unavailable": "block"
+    }
+  ],
+  "lists": [
+    {
+      "id": "general-domains",
+      "owner": "profiles",
+      "kind": "domain-suffix",
+      "path_ref": "general.txt"
+    },
+    {
+      "id": "ai-domains",
+      "owner": "profiles",
+      "kind": "domain-suffix",
+      "path_ref": "aitools.txt"
+    },
+    {
+      "id": "direct-domains",
+      "owner": "user",
+      "kind": "domain-suffix",
+      "path_ref": "direct.txt"
+    },
+    {
+      "id": "blocked-domains",
+      "owner": "user",
+      "kind": "domain-suffix",
+      "path_ref": "blocked.txt"
+    }
+  ],
+  "rules": [
+    {
+      "id": "deny",
+      "owner": "user",
+      "phase": "block",
+      "order": 10,
+      "list_ref": "blocked-domains",
+      "action": "block"
+    },
+    {
+      "id": "direct",
+      "owner": "user",
+      "phase": "exclusion",
+      "order": 10,
+      "list_ref": "direct-domains",
+      "action": "direct"
+    },
+    {
+      "id": "ai",
+      "owner": "profiles",
+      "phase": "priority",
+      "order": 10,
+      "list_ref": "ai-domains",
+      "action": "route",
+      "group_ref": "priority-exit"
+    },
+    {
+      "id": "device",
+      "owner": "user",
+      "phase": "device",
+      "order": 10,
+      "source_cidrs": [
+        "192.0.2.42/32"
+      ],
+      "action": "route",
+      "group_ref": "general"
+    },
+    {
+      "id": "general",
+      "owner": "profiles",
+      "phase": "normal",
+      "order": 10,
+      "list_ref": "general-domains",
+      "action": "route",
+      "group_ref": "general"
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+# Локальные доступы, стенды и результаты; публичные фикстуры хранятся отдельно в tests/.
+.env
+.env.*
+!.env.example
+.local/
+.secrets/
+artifacts/
+test-runs/
+diagnostics/
+*.pcap
+*.pcapng
+*.key
+*.pem
+bin/
+dist/
+.DS_Store

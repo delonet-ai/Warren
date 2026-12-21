@@ -1,0 +1,17 @@
+#!/bin/sh
+set -eu
+umask 077
+if [ "${1-}" = call ] && [ -f /etc/warren-first/first.sh ] &&
+   [ ! -d /etc/warren/routing-generations ] &&
+   { [ -d /etc/warren/.install-pending ] || [ ! -x /etc/warren/setup/mihomo ]; }; then
+  case "${2-}" in
+    overview|expand|install) exec sh /etc/warren-first/first.sh "$2" ;;
+    *) exit 2 ;;
+  esac
+fi
+case "${1-}:${2-}" in
+  list:) printf '%s\n' '{"overview":{},"expand":{"confirm":""},"install":{"confirm":""},"explain":{"domain":"","ip":""},"start":{"sequence":0},"progress":{"token":""},"prepare":{"payload":""},"commit":{"payload":"","token":""},"entries":{"sequence":0,"id":"","offset":0}}' ;;
+  call:overview|call:explain|call:start|call:prepare|call:commit|call:entries|call:progress)
+    exec /usr/libexec/warren-core panel "$2" 2>/dev/null ;;
+  *) exit 2 ;;
+esac

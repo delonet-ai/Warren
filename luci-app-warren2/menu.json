@@ -1,0 +1,8 @@
+{
+  "admin/services/warren2": {
+    "title": "Warren 2.0",
+    "order": 60,
+    "action": { "type": "view", "path": "warren2" },
+    "depends": { "acl": ["luci-app-warren2"] }
+  }
+}

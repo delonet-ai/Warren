@@ -1,0 +1,9 @@
+# Warren v1. Example routing policy.
+youtube.com
+youtu.be
+ytimg.com
+googlevideo.com
+bank.example.test
+blocked.example.test
+common.example.test
+llm.example.test

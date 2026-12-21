@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "date": "2026-12-20",
+  "lists": [
+    {
+      "file": "aitools.txt",
+      "sha256": "2f220efd3eec2f9c10f281badbe4035f349b6adf96413b85380b728008c23c33",
+      "source": "Warren. Ручная подборка доменных суффиксов для OpenAI, Claude и Gemini."
+    },
+    {
+      "file": "blocked.txt",
+      "sha256": "1092b2387bf9c47e65a315472a10501298d94398303afa417ff109f315c85209",
+      "source": "Warren. Только тестовые данные."
+    },
+    {
+      "file": "direct.txt",
+      "sha256": "d9a1ae32b48ef0240efb4f6d8b9bf5ece5080cc448100811be2e95f2e97b2146",
+      "source": "Warren. Пример исключения и тест пересечений."
+    },
+    {
+      "file": "personal-ai.txt",
+      "sha256": "be44a9d49906332783c0179def2efd8f36cf25cdd6c73eaf450db4e22799e008",
+      "source": "Warren. Только тестовые данные."
+    },
+    {
+      "file": "proxy-ip.txt",
+      "sha256": "8e504a6590805a781217351446963e7d5c31e86360664a7951c10dbed5c8c181",
+      "source": "Warren. Только тестовые данные."
+    },
+    {
+      "file": "proxy.txt",
+      "sha256": "cc41d94a8669c7238be79c2e9292f3e974e43c2c475c0f725cf7b6514c48a308",
+      "source": "Warren. Пример с YouTube и тестовые пересечения."
+    }
+  ]
+}

@@ -17,3 +17,11 @@ diagnostics/
 # macOS metadata
 .DS_Store
 **/.DS_Store
+
+# Local knowledge, lab reports, credentials and generated artefacts
+/docs/knowledge/
+/docs/warren-next/lab/*
+!/docs/warren-next/lab/engine.lock.json
+!/docs/warren-next/lab/engine-patches.lock.json
+/vps/keys/
+/vps/reports/

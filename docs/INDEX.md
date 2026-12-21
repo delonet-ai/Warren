@@ -5,6 +5,32 @@ Roadmap и статусы — в [TECHNICAL_README.md](../TECHNICAL_README.md#mi
 пользовательский обзор — в [README.md](../README.md), список всех функций — в [SYMBOLS.md](SYMBOLS.md)
 (генерируется `sh tools/gen-index.sh`, свежесть проверяет `tools/check.sh`).
 
+## Проект следующей версии
+
+Архитектура единого Warren с Go routing core и отдельным mihomo находится в
+[docs/warren-next/README.md](warren-next/README.md). Это проект перехода, не описание
+работающего runtime ниже. Roadmap и статусы — Milestone 23 в TECHNICAL_README.md.
+Контракты первой реализации: [решения W0](warren-next/docs/W0_DECISIONS.md).
+Изолированная dev-проверка движка: [tools/mihomo-lab](../tools/mihomo-lab/README.md).
+Go core: [core/README.md](../core/README.md), CLI — core/internal/cli,
+модель/компилятор/merge/diff/explain — core/routing, JSON Schema — core/schema;
+явный контроллер изолированного OpenWrt — core/lab, procd — payload/warren-routing-lab.init.
+Постоянные поколения и журнал переходов — core/state, файловый CLI — core/internal/cli/store.go.
+Реальные SIGKILL на границах записи journal — core/state/process_test.go; тестовый backend
+не меняет сеть.
+Native backend журнала для стенда — core/lab/persistent*.go, CLI — core/internal/cli/runtime.go,
+проверка жизненного цикла постоянного FakeIP-кэша — core/lab/persistent_cache.go.
+procd движка — payload/warren-routing-engine.init. Ранний guard и supervisor — core/lab/boot.go,
+core/lab/supervisor.go, payload/warren-routing-{guard,core}.init; безопасный штатный firewall stop —
+payload/warren-routing-firewall-stop. Установка в boot выполняется отдельно от manual apply.
+Предварительная проверка owned-файлов и безопасное описание конфликтов —
+core/lab/boot_conflicts.go; негативные проверки — core/lab/boot_conflicts_test.go.
+Проверки: [tools/check-core.sh](../tools/check-core.sh); отдельный engine-тест —
+tools/mihomo-lab/check-core.py. Патч FakeIP и сравнительная process-проверка —
+[tools/mihomo-lab](../tools/mihomo-lab/README.md#проверка-и-сборка-исправления-fakeip),
+зафиксированная сборка — docs/warren-next/lab/engine-patches.lock.json.
+Runtime-манифест существующего установщика core не поставляет.
+
 ## Слои
 
 ```text

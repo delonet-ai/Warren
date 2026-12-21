@@ -1,0 +1,17 @@
+#!/bin/sh /etc/rc.common
+# Kernel forwarding stays disabled by sysctl until the owned guard is confirmed.
+START=18
+
+start() {
+  wrg_boot=/etc/warren/routing-generations/boot
+  [ -f "$wrg_boot/manifest.json" ] || return 0
+  wrg_phase=$(jsonfilter -i "$wrg_boot/manifest.json" -e '@.phase') || return 1
+  case "$wrg_phase" in
+    armed|preparing) nft -f "$wrg_boot/guard.nft" || {
+      printf '%s\n' 'Warren: ранний guard не создан, kernel forwarding остаётся закрыт.' >&2
+      return 1
+    } ;;
+    disarmed) return 0 ;;
+    *) return 1 ;;
+  esac
+}

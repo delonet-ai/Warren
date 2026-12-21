@@ -1,0 +1,22 @@
+--- podkop-0.7.24/usr/bin/podkop
++++ warren/usr/bin/podkop
+@@ -588,6 +588,19 @@
+     sing_box_configure_route
+     sing_box_configure_experimental
+     sing_box_additional_inbounds
++    # Warren: keep Anthropic ahead of full-device and shared proxy rules.
++    # Preserve block rules, exclusions and the diagnostic service rules.
++    config=$(printf '%s\n' "$config" | jq '
++        .route.rules as $all |
++        [$all[] | select(.outbound == "Anthropic-out" and has("rule_set"))] as $priority |
++        if ($priority | length) == 0 then . else
++            [$all[] | select((.outbound == "Anthropic-out" and has("rule_set")) | not)] as $rest |
++            ([range(0; $rest | length) | select(
++                $rest[.].action == "route" and $rest[.].outbound != "direct-out" and
++                ($rest[.] | has("source_ip_cidr") or has("rule_set"))
++            )][0] // ($rest | length)) as $position |
++            .route.rules = ($rest[:$position] + $priority + $rest[$position:])
++        end')
+     sing_box_save_config
+ }
+ 
