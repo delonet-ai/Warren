@@ -20,6 +20,7 @@ import (
 
 const (
 	SchemaVersion     = 1
+	SelectionSchema   = 2
 	MaxModelBytes     = 1 << 20
 	MaxListBytes      = 8 << 20
 	MaxTotalListBytes = 32 << 20
@@ -52,11 +53,12 @@ type Model struct {
 	Rules         []Rule     `json:"rules"`
 }
 type Settings struct {
-	SourceInterfaces []string `json:"source_interfaces"`
-	ManagedSources   []string `json:"managed_sources"`
-	FinalAction      string   `json:"final_action"`
-	BlockIPv6        bool     `json:"block_ipv6_on_source_interfaces"`
-	DNS              DNS      `json:"dns"`
+	Devices          []DeviceAccess `json:"devices,omitempty"`
+	SourceInterfaces []string       `json:"source_interfaces"`
+	ManagedSources   []string       `json:"managed_sources"`
+	FinalAction      string         `json:"final_action"`
+	BlockIPv6        bool           `json:"block_ipv6_on_source_interfaces"`
+	DNS              DNS            `json:"dns"`
 }
 type DNS struct {
 	Bootstrap   []string `json:"bootstrap_nameservers"`
@@ -73,14 +75,15 @@ type Endpoint struct {
 	TransitOnly   bool   `json:"transit_only,omitempty"`
 }
 type Group struct {
-	ID            string   `json:"id"`
-	Owner         string   `json:"owner"`
-	Mode          string   `json:"mode"`
-	Members       []string `json:"members"`
-	OnUnavailable string   `json:"on_unavailable"`
-	ProbeURL      string   `json:"probe_url,omitempty"`
-	Interval      *int     `json:"interval_seconds,omitempty"`
-	Timeout       *int     `json:"timeout_ms,omitempty"`
+	ViVPN         *ViVPNPolicy `json:"vivpn,omitempty"`
+	ID            string       `json:"id"`
+	Owner         string       `json:"owner"`
+	Mode          string       `json:"mode"`
+	Members       []string     `json:"members"`
+	OnUnavailable string       `json:"on_unavailable"`
+	ProbeURL      string       `json:"probe_url,omitempty"`
+	Interval      *int         `json:"interval_seconds,omitempty"`
+	Timeout       *int         `json:"timeout_ms,omitempty"`
 }
 type List struct {
 	ID      string `json:"id"`
@@ -89,6 +92,7 @@ type List struct {
 	PathRef string `json:"path_ref"`
 }
 type Rule struct {
+	OverrideOf  *string  `json:"override_of,omitempty"`
 	ID          string   `json:"id"`
 	Owner       string   `json:"owner"`
 	Phase       string   `json:"phase"`
@@ -101,7 +105,7 @@ type Rule struct {
 
 var idPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
 var ifacePattern = regexp.MustCompile(`^[a-zA-Z0-9_.:-]{1,15}$`)
-var phases = map[string]int{"block": 0, "exclusion": 1, "priority": 2, "device": 3, "normal": 4}
+var phases = map[string]int{"block": 0, "exclusion": 1, "override": 2, "priority": 3, "device": 4, "normal": 5}
 
 // strictJSON rejects duplicate keys (including escaped duplicates), nulls,
 // excessive nesting, unknown fields, trailing values and malformed UTF-8.
@@ -326,8 +330,8 @@ func Validate(m Model) error {
 	if m.Endpoints == nil || m.Groups == nil || m.Lists == nil || m.Rules == nil {
 		return invalid("model", "нужны все массивы объектов")
 	}
-	if m.SchemaVersion != 1 {
-		return invalid("schema_version", "поддерживается только версия 1")
+	if m.SchemaVersion != SchemaVersion && m.SchemaVersion != SelectionSchema {
+		return invalid("schema_version", "поддерживаются версии 1 и 2")
 	}
 	if len(m.Endpoints) > 256 || len(m.Groups) > 64 || len(m.Lists) > 256 || len(m.Rules) > 4096 {
 		return invalid("model", "превышен бюджет объектов")
@@ -405,10 +409,13 @@ func Validate(m Model) error {
 		if e := identity(g.ID, g.Owner, f, groups); e != nil {
 			return e
 		}
-		if g.OnUnavailable != "block" || (g.Mode != "select" && g.Mode != "urltest") || len(g.Members) == 0 {
+		if err := validateOutlet(g, m); err != nil {
+			return err
+		}
+		if g.OnUnavailable != "block" || !g.Special() && ((g.Mode != "select" && g.Mode != "urltest") || len(g.Members) == 0) {
 			return invalid(f, "неверная группа или пустой пул")
 		}
-		if g.Mode == "select" && (g.ProbeURL != "" || g.Interval != nil || g.Timeout != nil) {
+		if g.Mode != "urltest" && (g.ProbeURL != "" || g.Interval != nil || g.Timeout != nil) {
 			return invalid(f, "probe/interval/timeout поддержаны только для urltest")
 		}
 		seen = map[string]bool{}
@@ -436,6 +443,9 @@ func Validate(m Model) error {
 			return invalid(f, "неверный формат или небезопасный path_ref")
 		}
 		lists[l.ID] = l
+	}
+	if err := validateSelections(m, lists); err != nil {
+		return err
 	}
 	seen = map[string]bool{}
 	for i, r := range m.Rules {
@@ -488,7 +498,7 @@ func Validate(m Model) error {
 			}
 		}
 	}
-	return nil
+	return validateDevices(m)
 }
 func normalize(m Model) Model {
 	// Clone before sorting: callers retain their input order and ownership.
@@ -498,6 +508,10 @@ func normalize(m Model) Model {
 	m = detached
 	slices.Sort(m.Settings.SourceInterfaces)
 	slices.Sort(m.Settings.ManagedSources)
+	slices.SortFunc(m.Settings.Devices, func(a, b DeviceAccess) int { return strings.Compare(a.Source, b.Source) })
+	for i := range m.Settings.Devices {
+		slices.Sort(m.Settings.Devices[i].Groups)
+	}
 	slices.Sort(m.Settings.DNS.Bootstrap)
 	slices.Sort(m.Settings.DNS.Nameservers)
 	for i := range m.Endpoints {
@@ -525,9 +539,29 @@ func normalize(m Model) Model {
 	for i := range m.Rules {
 		slices.Sort(m.Rules[i].SourceCIDRs)
 	}
+	// Exact private names can override a wider DIRECT suffix only by explicit
+	// consent. Block rules still win. Never escalate an entire suffix or IP list.
+	exact := map[string]bool{}
+	for _, l := range m.Lists {
+		if l.Kind == "domain-exact" {
+			exact[l.ID] = true
+		}
+	}
+	elevated := map[string]bool{}
+	for _, g := range m.Groups {
+		if g.ViVPN != nil && g.ViVPN.OverrideDirect {
+			elevated[g.ID] = true
+		}
+	}
+	rank := func(r Rule) int {
+		if elevated[r.GroupRef] && r.Phase == "priority" && exact[r.ListRef] {
+			return 1
+		}
+		return phases[r.Phase] * 2
+	}
 	slices.SortFunc(m.Rules, func(a, b Rule) int {
-		if phases[a.Phase] != phases[b.Phase] {
-			return phases[a.Phase] - phases[b.Phase]
+		if rank(a) != rank(b) {
+			return rank(a) - rank(b)
 		}
 		if *a.Order != *b.Order {
 			if *a.Order < *b.Order {

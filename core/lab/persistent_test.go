@@ -4,14 +4,71 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"warren/core/routing"
 	"warren/core/state"
 )
+
+type traceTransport func(*http.Request) (*http.Response, error)
+
+func (f traceTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestTraceRetryOnlyBeforeHeaders(t *testing.T) {
+	const ip = "192.0.2.8"
+	p := PersistentBackend{binding: Binding{ExpectedIPv4s: []string{ip}}}
+	for _, tc := range []struct {
+		name     string
+		retry    bool
+		firstErr error
+		body     string
+		calls    int
+		success  bool
+	}{
+		{"timeout", true, context.DeadlineExceeded, "", 2, true},
+		{"general", false, context.DeadlineExceeded, "", 1, false},
+		{"wrong exit", true, nil, "ip=192.0.2.9", 1, false},
+		{"bad body", true, nil, "invalid", 1, false},
+		{"cancelled", true, context.Canceled, "", 1, false},
+		{"transport error", true, io.ErrUnexpectedEOF, "", 1, false},
+		{"healthy", true, nil, "ip=" + ip, 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			deadline, _ := ctx.Deadline()
+			calls := 0
+			client := &http.Client{Transport: traceTransport(func(req *http.Request) (*http.Response, error) {
+				calls++
+				end, ok := req.Context().Deadline()
+				if !ok || end.After(deadline) || (calls == 1 && tc.retry) != end.Before(deadline) {
+					t.Fatal("unexpected deadline")
+				}
+				body := tc.body
+				if calls == 1 && tc.firstErr != nil {
+					return nil, tc.firstErr
+				}
+				if calls > 1 {
+					body = "ip=" + ip
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})}
+			err := p.requestTrace(ctx, client, tc.retry)
+			if calls != tc.calls || (err == nil) != tc.success {
+				t.Fatalf("calls=%d err=%v", calls, err)
+			}
+			if tc.name == "wrong exit" && !errors.Is(err, errUnexpectedExit) {
+				t.Fatal("wrong exit lost")
+			}
+		})
+	}
+}
 
 type persistentRunner struct {
 	*fakeRunner
@@ -25,6 +82,8 @@ type persistentRunner struct {
 	capture               bool
 	wan                   bool
 	firewallDown          bool
+	qosTable              bool
+	standby, alienStandby bool
 	coreEnabled           bool
 	failCoreDisable       bool
 	wanUnavailable        bool
@@ -43,6 +102,12 @@ func (r *persistentRunner) Run(ctx context.Context, args []string, in []byte) ([
 	}
 	if cmd == "nft -j list tables" {
 		tables := []any{}
+		if r.standby {
+			tables = append(tables, nftObject{"table": nftObject{"family": "inet", "name": standbyTable}})
+		}
+		if r.qosTable {
+			tables = append(tables, map[string]any{"table": map[string]string{"family": "inet", "name": "warren_qos"}})
+		}
 		if !r.firewallDown {
 			tables = append(tables, map[string]any{"table": map[string]string{"family": "inet", "name": "fw4"}})
 		}
@@ -78,7 +143,26 @@ func (r *persistentRunner) Run(ctx context.Context, args []string, in []byte) ([
 		}
 		return pretty(map[string]bool{"up": r.wan}), nil
 	}
+	if cmd == "nft -j list table inet "+standbyTable {
+		comment := tag(r.spec)
+		if r.alienStandby {
+			comment = "foreign"
+		}
+		return pretty(nftObject{"nftables": []any{nftObject{"table": nftObject{"family": "inet", "name": standbyTable, "comment": comment}}}}), nil
+	}
 	if cmd == "nft -f -" {
+		if strings.Contains(string(in), dropStandby) {
+			r.standby = false
+		}
+		if strings.Contains(string(in), "create table inet "+standbyTable) {
+			if r.standby {
+				return nil, errors.New("duplicate standby")
+			}
+			r.standby = true
+		}
+		if string(in) == dropStandby {
+			return nil, nil
+		}
 		r.capture = strings.Contains(string(in), "chain capture")
 	}
 	if cmd == "nft -j list table inet "+Table {
@@ -471,5 +555,41 @@ func TestFirstApplyRejectsAmbiguousExitWithoutRetry(t *testing.T) {
 	snap, e := s.Status()
 	if e != nil || checks != 1 || snap.Record.Active != "" || snap.Record.Protection != "hold" || !r.table || r.capture {
 		t.Fatalf("unsafe first apply incorrectly released: checks=%d, %v", checks, e)
+	}
+}
+
+func TestStandbyDNSLifecycle(t *testing.T) {
+	s, p, r, _ := bootFixture(t)
+	if !r.standby || !r.capture {
+		t.Fatal("DNS not armed with capture")
+	}
+	b := standbyRules(r.spec)
+	for _, part := range []string{"priority -99;", "iifname @ingress ip saddr @sources meta l4proto { tcp, udp } th dport 53", r.spec.LANIP + ":1053", tag(r.spec), nftSet(r.spec.Sources, false), nftSet(r.spec.Interfaces, true)} {
+		if !strings.Contains(b, part) {
+			t.Fatal("missing DNS constraint", part)
+		}
+	}
+	if strings.Contains(b, "forward") || strings.Contains(b, "tproxy") {
+		t.Fatal("standby must be DNS only")
+	}
+	if err := p.setCapture(true, true); err != nil || !r.standby {
+		t.Fatal("repeat", err)
+	}
+	if err := p.releaseStandby(s); err != nil || r.standby || !r.capture {
+		t.Fatal("downgrade", err)
+	}
+	if err := p.setCapture(true, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Hold(); err != nil || r.standby || r.capture || !r.table {
+		t.Fatal("hold", err)
+	}
+	r.alienStandby = true
+	r.standby = true
+	if p.setCapture(true, true) == nil || r.capture || !r.standby {
+		t.Fatal("foreign table claimed")
+	}
+	if p.releaseStandby(s) == nil || !r.standby {
+		t.Fatal("foreign table removed")
 	}
 }

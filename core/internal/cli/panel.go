@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"warren/core/directory"
 	"warren/core/lab"
 	"warren/core/routing"
+	"warren/core/vps/remote"
 )
 
 type panelRequest struct {
@@ -43,10 +45,72 @@ func decodePanel(method string, in io.Reader) (panelRequest, bool) {
 	}
 	return req, false
 }
+func runAWGService(op string) error    { return remote.AWGService(op) }
+func runServiceWorker(id string) error { return remote.ServiceWorker(id) }
+
+// Only expose classified errors. A transport or worker failure can leave
+// the result unknown and must never be reported as a rejected review.
+func panelFailure(err error, service bool) map[string]any {
+	out := map[string]any{}
+	switch err {
+	case lab.ErrPanelState:
+		out["code"] = "stale_state"
+	case lab.ErrPanelReview:
+		out["code"] = "stale_review"
+	}
+	msg := "Не удалось подтвердить операцию. Обновите состояние Warren."
+	if err == directory.Denied {
+		msg = "Проверьте срок и адрес приглашения, привязку устройства и службу каталога на VPS."
+	} else if service && out["code"] == nil {
+		msg = "Действие недоступно или проверка устарела. Обновите состояние, проверьте права и зависимости."
+	} else if typed, ok := err.(*routing.Error); ok && typed.Code == 2 && len(typed.Message) < 300 {
+		msg = typed.Message
+	}
+	out["error"] = msg
+	return out
+}
+
 func runPanel(args []string, w io.Writer) int {
 	fail := func() int { _ = json.NewEncoder(w).Encode(map[string]bool{"unavailable": true}); return 0 }
 	if len(args) != 1 {
 		return fail()
+	}
+	if args[0] == "vpn_credentials" {
+		req, ok := decodeEditor("prepare", os.Stdin)
+		if !ok {
+			return fail()
+		}
+		if json.NewEncoder(w).Encode(map[string]bool{"saved": remote.ConfigureVPN(req.Payload)}) != nil {
+			return 4
+		}
+		return 0
+	}
+	if args[0] == "services" {
+		if _, ok := decodePanel("overview", os.Stdin); !ok {
+			return fail()
+		}
+		if json.NewEncoder(w).Encode(remote.Services()) != nil {
+			return 4
+		}
+		return 0
+	}
+	if args[0] == "service_plan" || args[0] == "service_run" {
+		method := "prepare"
+		if args[0] == "service_run" {
+			method = "commit"
+		}
+		req, ok := decodeEditor(method, os.Stdin)
+		if !ok {
+			return fail()
+		}
+		out, e := remote.Submit(req.Session, req.Payload, req.Token)
+		if e != nil {
+			out = panelFailure(e, true)
+		}
+		if json.NewEncoder(w).Encode(out) != nil {
+			return 4
+		}
+		return 0
 	}
 	if args[0] == "prepare" || args[0] == "commit" || args[0] == "entries" || args[0] == "progress" {
 		req, ok := decodeEditor(args[0], os.Stdin)
@@ -58,16 +122,12 @@ func runPanel(args []string, w io.Writer) int {
 		if args[0] == "progress" {
 			out, err = lab.PanelProgress(req.Token)
 		} else if args[0] == "entries" {
-			out, err = lab.ReadPanelEntries(req.Sequence, req.ID, req.Offset)
+			out, err = lab.ReadPanelEntries(req.Sequence, req.ID, req.Offset, req.Filter, req.Other)
 		} else {
 			out, err = lab.PanelEdit(req.Session, req.Payload, req.Token)
 		}
 		if err != nil {
-			msg := "Не удалось подтвердить операцию. Обновите состояние Warren."
-			if typed, ok := err.(*routing.Error); ok && typed.Code == 2 && len(typed.Message) < 300 {
-				msg = typed.Message
-			}
-			out = map[string]any{"error": msg}
+			out = panelFailure(err, false)
 		}
 		if json.NewEncoder(w).Encode(out) != nil {
 			return 4
@@ -122,6 +182,8 @@ type editorRequest struct {
 	Sequence uint64 `json:"sequence"`
 	ID       string `json:"id"`
 	Offset   int    `json:"offset"`
+	Filter   string `json:"filter"`
+	Other    string `json:"other"`
 }
 
 func decodeEditor(method string, in io.Reader) (editorRequest, bool) {
@@ -132,6 +194,9 @@ func decodeEditor(method string, in io.Reader) (editorRequest, bool) {
 	}
 	hexID := func(v string) bool { _, err := hex.DecodeString(v); return len(v) == 32 && err == nil }
 	if !hexID(req.Session) || req.Session == "00000000000000000000000000000000" {
+		return req, false
+	}
+	if (req.Filter != "" || req.Other != "") && (method != "entries" || req.ID == "" || len(req.Filter) > 253 || len(req.Other) > 63) {
 		return req, false
 	}
 	if method == "progress" {

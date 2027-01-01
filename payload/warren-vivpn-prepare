@@ -1,0 +1,51 @@
+#!/bin/sh
+# Run as a Warren job, with the private ARM64 media already on the router.
+set -eu
+umask 077
+media=/etc/warren/vivpn-media
+base=/etc/warren/vivpn
+cd "$media"
+[ "$(uname -m)" = aarch64 ]
+[ "$(cat /tmp/sysinfo/board_name)" = friendlyarm,nanopi-r5s ]
+[ -d /sys/class/net/br-lan ]
+[ ! -e /var/run/vivpn-cisco/ui.sock ]
+for service in warren-vivpn-cisco vivpn-cisco-network; do
+    [ ! -L "/etc/init.d/$service" ] || exit 1
+    if [ -e "/etc/init.d/$service" ]; then
+        [ -f "$base/.owned" ] && cmp -s "/etc/init.d/$service" "$base/$service.init" || exit 1
+    fi
+done
+if [ ! -e "$base/.ready" ]; then
+    free=$(df -k "$base" | awk 'END { print $(NF-2) }')
+    [ "$free" -ge 2097152 ]
+    apk update >/dev/null
+    apk add kmod-veth kmod-tun lxc-start lxc-stop lxc-info lxc-attach ip-full jq unshare tar >/dev/null
+    unshare --mount --pid --fork sh ./warren-vivpn-rootfs namespace >/dev/null
+fi
+[ -x "$base/lxc/cisco/rootfs/opt/cisco/secureclient/bin/vpn" ]
+# This profile belongs to the private container. The OpenWrt WAN is unchanged.
+uplink="$base/lxc/cisco/rootfs/etc/NetworkManager/system-connections/warren-uplink.nmconnection"
+[ ! -L "$uplink" ]
+printf '%s\n' '[connection]' 'id=warren-uplink' 'type=ethernet' 'interface-name=eth0' 'autoconnect=true' 'autoconnect-priority=100' '[ipv4]' 'method=auto' 'may-fail=false' '[ipv6]' 'method=disabled' > "$uplink"
+chmod 600 "$uplink"
+cp lxc.conf "$base/lxc/cisco/config"
+cp cisco-ui "$base/cisco-ui"
+cp warren-vivpn-network "$base/network"
+chmod 700 "$base/network" "$base/cisco-ui"
+: > "$base/.owned"
+for service in warren-vivpn-cisco vivpn-cisco-network; do
+    file=warren-vivpn-cisco.init
+    [ "$service" != vivpn-cisco-network ] || file=warren-vivpn-network.init
+    cp "$file" "$base/$service.init"
+    cp "$file" "/etc/init.d/$service"
+    chmod 755 "/etc/init.d/$service"
+done
+/etc/init.d/warren-vivpn-cisco enable
+/etc/init.d/warren-vivpn-cisco start
+i=0
+until [ -S /var/run/vivpn-cisco/ui.sock ]; do
+    i=$((i+1))
+    [ "$i" -lt 20 ] || exit 1
+    sleep 1
+done
+[ "$(/usr/bin/vivpn state)" = down ]

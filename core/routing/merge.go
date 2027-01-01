@@ -167,7 +167,7 @@ func ReadPreviousPlan(data []byte) (Plan, error) {
 			return p, invalid("previous", "snapshots не соответствуют модели")
 		}
 	}
-	expected := publicPlan(Prepared{p.Model, snapshots})
+	expected := publicPlan(Prepared{nil, p.Model, snapshots})
 	if p.CandidateHash != expected.CandidateHash || string(jsonBytes(p.Platform)) != string(jsonBytes(expected.Platform)) || p.CredentialBinding != expected.CredentialBinding {
 		return p, invalid("previous", "повреждён candidate_hash")
 	}

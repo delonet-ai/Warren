@@ -1,0 +1,7 @@
+{
+ "admin/services/warren-maint":{
+   "title":"Обновления Warren","order":61,
+   "action":{"type":"view","path":"warren-maint"},
+   "depends":{"acl":["luci-app-warren-maint"]}
+ }
+}

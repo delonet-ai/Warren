@@ -9,7 +9,7 @@ import (
 // Restore the compiled providers without relying on the original upload directory.
 // Verify canonical encoding and digest before consulting the model.
 func FromProviders(plan Plan, read func(string) ([]byte, error)) (Prepared, error) {
-	p := Prepared{plan.Model, map[string]Snapshot{}}
+	p := Prepared{nil, plan.Model, map[string]Snapshot{}}
 	total, patterns := 0, 0
 	for _, s := range plan.Snapshots {
 		data, e := read("lists/" + listName(s.ID) + ".txt")

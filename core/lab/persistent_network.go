@@ -164,7 +164,7 @@ func (p *PersistentBackend) holdNetwork() error {
 	if e != nil {
 		return e
 	}
-	if e = p.c.nft(rules(p.c.spec, false, owned)); e != nil {
+	if e = p.setCapture(false, owned); e != nil {
 		return e
 	}
 	guard, capture, e := p.c.inspectRules()
@@ -221,4 +221,36 @@ func (p *PersistentBackend) Disable() error {
 		return e
 	}
 	return p.c.nft("delete table inet " + Table + "\n")
+}
+
+// Publish both DNS bindings in the same transaction. Do not leave the
+// extra binding behind during a deliberate hold, recovery or downgrade.
+func (p *PersistentBackend) setCapture(active, replace bool) error {
+	owned, err := p.c.ownedTable(standbyTable)
+	if err != nil {
+		if !active {
+			if e := p.c.nft(rules(p.c.spec, false, replace)); e != nil {
+				return e
+			}
+		}
+		return err
+	}
+	batch := rules(p.c.spec, active, replace)
+	if owned {
+		batch += dropStandby
+	}
+	if active {
+		batch += standbyRules(p.c.spec)
+	}
+	return p.c.nft(batch)
+}
+
+func (p *PersistentBackend) releaseStandby(store *state.Store) error {
+	return store.Guarded(func() error {
+		owned, err := p.c.ownedTable(standbyTable)
+		if err != nil || !owned {
+			return err
+		}
+		return p.c.nft(dropStandby)
+	})
 }

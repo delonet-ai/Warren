@@ -136,6 +136,30 @@ func (p *PersistentBackend) httpProbe() error {
 	}
 	return p.traceVia("1537")
 }
+
+// Never defer a candidate or rollback check. During a restart the supervisor
+// can verify a previously committed pool asynchronously if every route to
+// that pool goes through a managed selector, initially pinned to REJECT.
+func (p *PersistentBackend) deferMainProbe(v state.View) bool {
+	if !v.Rejoining || v.RollbackID != "" {
+		return false
+	}
+	for _, g := range p.gates() {
+		if g.id == p.binding.ProbeGroup && g.geo != nil && g.geo.Main && g.geo.Strategy != "" && len(g.geo.Candidates) > 0 {
+			return true
+		}
+	}
+	return false
+}
+func (p *PersistentBackend) startupProbe() error {
+	// A dead first member must not prevent startup on a verified backup.
+	for _, g := range p.gates() {
+		if g.id == p.binding.ProbeGroup && g.geo != nil {
+			return g.probe()
+		}
+	}
+	return p.httpProbe()
+}
 func (p *PersistentBackend) traceVia(port string) error {
 	proxy, _ := url.Parse("http://127.0.0.1:" + port)
 	tr := &http.Transport{Proxy: http.ProxyURL(proxy)}
@@ -143,8 +167,23 @@ func (p *PersistentBackend) traceVia(port string) error {
 	client := &http.Client{Transport: tr, Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, "GET", "https://1.1.1.1/cdn-cgi/trace", nil)
+	return p.requestTrace(ctx, client, port != "1537")
+}
+
+func (p *PersistentBackend) requestTrace(ctx context.Context, client *http.Client, retryTimeout bool) error {
+	// Share a single deadline. Never retry a response, including a wrong IP,
+	// an HTTP error, or a partial trace, via a different connection.
+	first := ctx
+	if retryTimeout {
+		var cancel context.CancelFunc
+		first, cancel = context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+	}
+	req, _ := http.NewRequestWithContext(first, "GET", "https://1.1.1.1/cdn-cgi/trace", nil)
 	r, e := client.Do(req)
+	if retryTimeout && r == nil && errors.Is(e, context.DeadlineExceeded) && ctx.Err() == nil {
+		r, e = client.Do(req.Clone(ctx))
+	}
 	if e != nil {
 		return failure(4, "proxy post-check недоступен: "+e.Error())
 	}
@@ -219,6 +258,7 @@ func (p *PersistentBackend) Probe(v state.View) (result error) {
 	if v.RollbackID != "" {
 		checkedPID = p.generationPID(v.ID)
 	}
+	deferred := p.deferMainProbe(v)
 	var probeErr error
 	for attempt := 0; attempt < 5; attempt++ {
 		probeErr = p.cacheLinked(v.ID)
@@ -228,8 +268,8 @@ func (p *PersistentBackend) Probe(v state.View) (result error) {
 		if probeErr == nil {
 			probeErr = p.dnsProbe(v, false)
 		}
-		if probeErr == nil {
-			probeErr = p.httpProbe()
+		if probeErr == nil && !deferred {
+			probeErr = p.startupProbe()
 		}
 		if probeErr == nil || errors.Is(probeErr, errUnexpectedExit) {
 			break
@@ -241,8 +281,8 @@ func (p *PersistentBackend) Probe(v state.View) (result error) {
 	if probeErr != nil {
 		return probeErr
 	}
-	if p.binding.PriorityGroup != "" {
-		if e := p.refreshPriority(v.ID); e != nil {
+	if len(p.gates()) != 0 {
+		if e := p.refreshPriority(v.ID, deferred); e != nil {
 			_ = p.Hold()
 			return e
 		}
@@ -264,7 +304,7 @@ func (p *PersistentBackend) Probe(v state.View) (result error) {
 	if !rule || !route {
 		return failure(5, "policy routing не подтверждён")
 	}
-	if e = p.c.nft(rules(p.c.spec, true, true)); e != nil {
+	if e = p.setCapture(true, true); e != nil {
 		return e
 	}
 	if _, capture, err := p.c.inspectRules(); err != nil || !capture || !p.versionReady(v) || p.cacheLinked(v.ID) != nil {
@@ -337,18 +377,25 @@ func (p *PersistentBackend) RuntimeStatus(s *state.Store) (any, error) {
 		identityMode = "hardware-pinned"
 	}
 	priority := "unused"
-	if p.binding.PriorityGroup != "" {
-		priority = "unknown"
-		if ready && filepath.Base(x.Command[2]) == snap.Record.Active {
-			if now, e := prioritySelection(x.Command[2], p.binding.PriorityGroup); e == nil {
-				priority = "blocked"
-				if now != "REJECT" {
-					priority = "enabled"
-				}
+	gates := map[string]string{}
+	var choices map[string]proxyChoice
+	if ready && filepath.Base(x.Command[2]) == snap.Record.Active {
+		choices = proxySnapshot(filepath.Join(x.Command[2], "run/controller.sock"))
+	}
+	for _, g := range p.gates() {
+		status := "unknown"
+		if choice := choices[g.name]; g.validChoice(choice) {
+			status = "blocked"
+			if choice.Now != "REJECT" {
+				status = "enabled"
 			}
 		}
+		gates[g.id] = status
+		if g.id == p.binding.PriorityGroup {
+			priority = status
+		}
 	}
-	return map[string]any{"mode": "isolated-w3-runtime", "priority_gate": priority, "priority_group": p.binding.PriorityGroup, "device_identity_mode": identityMode, "recorded_state": snap.Record, "guard_present": owned && obs.Guard, "guard_owned": owned, "runtime_healthy": observeError == nil && obs.Healthy, "observation_valid": observeError == nil, "wan_up": obs.WAN, "fw4_present": obs.Firewall, "engine_ready": ready, "kernel_flow_offload": offload, "cache_identity_valid": x != nil && p.cacheLinked(filepath.Base(x.Command[2])) == nil, "boot_protection_armed": armed, "boot_protection_valid": valid, "boot_conflicts": conflicts, "core_disable_pending": be == nil && boot.CoreDisablePending,
+	return map[string]any{"mode": "isolated-w3-runtime", "group_gates": gates, "priority_gate": priority, "priority_group": p.binding.PriorityGroup, "device_identity_mode": identityMode, "recorded_state": snap.Record, "guard_present": owned && obs.Guard, "guard_owned": owned, "dns_ready": obs.DNS, "runtime_healthy": observeError == nil && obs.Healthy, "observation_valid": observeError == nil, "wan_up": obs.WAN, "fw4_present": obs.Firewall, "engine_ready": ready, "kernel_flow_offload": offload, "cache_identity_valid": x != nil && p.cacheLinked(filepath.Base(x.Command[2])) == nil, "boot_protection_armed": armed, "boot_protection_valid": valid, "boot_conflicts": conflicts, "core_disable_pending": be == nil && boot.CoreDisablePending,
 		"dns_scope": map[string]any{"mode": "managed-ingress-dnat", "system_dnsmasq_owned": false, "listener": p.binding.LANIP + ":1053", "interfaces": p.binding.Interfaces, "sources": p.binding.Sources, "capture_active": observeError == nil && obs.Capture}, "capture_present": observeError == nil && obs.Capture, "forwarding_fallback_closed": armed && forwarding == "0", "cold_boot_guarantee": false, "production_apply": false}, nil
 }
 

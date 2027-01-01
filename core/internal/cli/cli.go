@@ -9,6 +9,8 @@ import (
 
 	"warren/core/lab"
 	"warren/core/routing"
+	"warren/core/vps"
+	"warren/core/vps/remote"
 )
 
 type response struct {
@@ -25,11 +27,15 @@ type response struct {
 }
 
 func reply(w io.Writer, result string, data any, warnings []string, err error) int {
+	return scopedReply(w, "routing", result, data, warnings, err)
+}
+
+func scopedReply(w io.Writer, scope, result string, data any, warnings []string, err error) int {
 	id := make([]byte, 16)
 	if _, e := rand.Read(id); e != nil {
 		return 4
 	}
-	out := response{APIVersion: 1, RequestID: hex.EncodeToString(id), Scope: "routing", Result: result, Data: data, Errors: []string{}, Warnings: warnings}
+	out := response{APIVersion: 1, RequestID: hex.EncodeToString(id), Scope: scope, Result: result, Data: data, Errors: []string{}, Warnings: warnings}
 	if out.Warnings == nil {
 		out.Warnings = []string{}
 	}
@@ -53,8 +59,54 @@ func readBounded(path string, limit int) ([]byte, error) {
 }
 
 // Run dispatches offline route commands, filesystem-only store commands, and
-// explicit lab runtime commands. No command invokes SSH.
+// explicit lab runtime commands. Only explicit VPS and Hop commands may invoke SSH.
 func Run(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 4 && args[0] == "chat" {
+		reply, e := lab.Chat(args[1], args[2], args[3])
+		if e != nil {
+			return 4
+		}
+		_, _ = io.WriteString(stdout, reply+"\n")
+		return 0
+	}
+	if len(args) > 0 && args[0] == "hop" {
+		return runHop(args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "vps" {
+		return runVPS(args[1:], stdout, stderr)
+	}
+	if len(args) == 2 && args[0] == "awg-service" {
+		if runAWGService(args[1]) != nil {
+			return 4
+		}
+		return 0
+	}
+	if len(args) == 1 && args[0] == "backup-local" {
+		name, err := remote.SaveLocal()
+		if err != nil {
+			return 4
+		}
+		if _, err = io.WriteString(stdout, name+"\n"); err != nil {
+			return 4
+		}
+		return 0
+	}
+	if len(args) == 1 && args[0] == "backup-watch" {
+		remote.BackupWatch()
+		return 0
+	}
+	if len(args) == 2 && args[0] == "backup-worker" {
+		if remote.BackupWorker(args[1]) != nil {
+			return 4
+		}
+		return 0
+	}
+	if len(args) == 2 && args[0] == "service-worker" {
+		if runServiceWorker(args[1]) != nil {
+			return 4
+		}
+		return 0
+	}
 	if len(args) > 0 && args[0] == "panel-worker" {
 		if lab.PanelWorker(args[1:]) != nil {
 			return 4
@@ -78,7 +130,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	}
 	fail := func(e error) int { return reply(stderr, "failed", nil, nil, e) }
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
-		_, e := io.WriteString(stdout, "Warren core: offline-команды и явный W2 lab runtime\n  capabilities\n  split plan --input-dir DIR\n  split check --input-dir DIR --cases FILE\n  split edit --input-dir DIR --changes FILE --output-dir NEW_DIR\n  split install --input-dir DIR --engine /path/to/mihomo (только чистый R5S)\n  split stage --input-dir DIR --expected-revision N\n  route validate --config FILE --lists-dir DIR [--credentials-dir DIR] [--profile FILE]\n  route plan --config FILE --lists-dir DIR --credentials-dir DIR [--output-dir NEW_DIR] [--previous-plan FILE] [--profile FILE]\n  route explain --config FILE --lists-dir DIR --source IPv4 [--interface NAME] [--domain NAME] [--destination IPv4] [--profile FILE]\nПлан не применяет сеть. Production route apply/status/rollback ещё не реализованы. W2: lab prepare/serve/apply/status/recover/fault-on/fault-off --home DIR.\nХранилище: store init/stage/stage-previous/status/verify/prune --root DIR. Оно не применяет маршруты.\nW3: runtime bind/apply/reconcile/recover/status/check-exit/boot-enable/boot-hold/supervise --root /etc/warren/routing-generations; только тестовый OpenWrt, без cold-boot гарантии.\n")
+		_, e := io.WriteString(stdout, "Warren core: offline-команды и явный W2 lab runtime\n  capabilities\n  hop prepare --home DIR --port N [--persistent] [--reverse | --paths direct,reverse --direct-id ID [--auto-return]]\n  hop rotate --home DIR --id ID --port N [--sni NAME]\n  hop publish|check|activate|verify|health|pause|resume|recover|rollback|remove|revoke|finalize|forget|status --home DIR --id ID\n  panel services|service_plan|service_run\n  vps inspect|backup --home DIR\n  vps prepare --home DIR --port N\n  vps apply|resume|rollback|status --home DIR --id ID\n  vps plan --config FILE --inventory FILE\n  vps simulate --config FILE --inventory FILE [--fault before-write|after-write|foreign-owner --step N]\n  split plan --input-dir DIR\n  split groups --input-dir DIR [--changes FILE]\n  split check --input-dir DIR --cases FILE\n  split edit --input-dir DIR --changes FILE --output-dir NEW_DIR\n  split install --input-dir DIR --engine /path/to/mihomo (только чистый R5S)\n  split stage --input-dir DIR --expected-revision N\n  route validate --config FILE --lists-dir DIR [--credentials-dir DIR] [--profile FILE]\n  route plan --config FILE --lists-dir DIR --credentials-dir DIR [--output-dir NEW_DIR] [--previous-plan FILE] [--profile FILE]\n  route explain --config FILE --lists-dir DIR --source IPv4 [--interface NAME] [--domain NAME] [--destination IPv4] [--profile FILE]\nПлан не применяет сеть. Production route apply/status/rollback ещё не реализованы. W2: lab prepare/serve/apply/status/recover/fault-on/fault-off --home DIR.\nХранилище: store init/stage/stage-previous/status/verify/prune --root DIR. Оно не применяет маршруты.\nW3: runtime bind/apply/reconcile/recover/status/check-exit/boot-enable/boot-hold/supervise --root /etc/warren/routing-generations; только тестовый OpenWrt, без cold-boot гарантии.\n")
 		if e != nil {
 			return 4
 		}
@@ -86,12 +138,13 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	}
 	if len(args) == 1 && args[0] == "capabilities" {
 		return reply(stdout, "capabilities", map[string]any{
-			"core_version": routing.CompilerVersion, "api_version": 1, "schema_version": 1, "manifest_version": 1,
+			"core_version": routing.CompilerVersion, "api_version": 1, "schema_version": 1, "supported_routing_schemas": []int{routing.SchemaVersion, routing.SelectionSchema}, "manifest_version": 1,
 			"backend": "mihomo", "engine_version": routing.EngineVersion, "mode": "offline", "apply": false,
 			"lab_runtime": true, "generation_store": true, "persistent_lab_runtime": true,
 			"persistent_lab_engine": map[string]string{"version": lab.PatchedEngineVersion, "sha256": lab.PatchedEngineSHA256},
 			"boot_protection":       true, "automatic_reconcile": true, "store_runtime_apply": false,
-			"commands": []string{"route validate", "route plan", "route explain", "split plan", "split edit", "split check"},
+			"commands": []string{"route validate", "route plan", "route explain", "split plan", "split edit", "split check", "split groups", "vps plan", "vps simulate", "vps inspect", "vps backup", "vps prepare", "vps apply", "vps status", "vps resume", "vps rollback", "hop prepare", "hop publish", "hop check", "hop activate", "hop verify", "hop rollback", "hop remove", "hop status", "hop health", "hop pause", "hop resume", "hop recover", "hop rotate", "hop finalize", "hop revoke", "hop forget", "panel services", "panel service_plan", "panel service_run"},
+			"vps":      map[string]any{"schema_version": vps.SchemaVersion, "offline": true, "apply": false, "ssh_staging": true, "ssh_apply": "loopback", "ssh_backup": true, "ssh_rollback": true, "hop_general": true, "hop_reverse": true, "hop_lifecycle": true, "exit_paths": true, "hop_rotation": true, "hop_revocation": true},
 			"limits":   map[string]int{"model_bytes": routing.MaxModelBytes, "snapshot_bytes": routing.MaxListBytes, "total_snapshot_bytes": routing.MaxTotalListBytes},
 		}, nil, nil)
 	}

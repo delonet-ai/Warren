@@ -468,3 +468,114 @@ func TestRollbackVerificationBoundToOperationGenerationAndPID(t *testing.T) {
 		t.Fatal("non-rollback accepted")
 	}
 }
+
+func TestAWGRepairAfterFirewallReturnsWithoutWAN(t *testing.T) {
+	s, p, r, g := bootFixture(t)
+	if err := p.EnableBoot(s, 1); err != nil {
+		t.Fatal(err)
+	}
+	r.wan = false
+	requests := make(chan bool, 1)
+	loop := supervisorState{initialized: true, generation: g.ID, pid: 12345, repairAWG: requests}
+	for i, tc := range []struct{ down, qos, want bool }{
+		{true, true, false}, {false, true, true}, {false, true, false}, {true, false, false},
+		{false, false, true}, {false, false, true}, {false, true, true}, {false, true, false},
+		// An independent tc/IFB loss cannot be inferred from the nft inventory.
+		{false, true, false}, {false, true, false}, {false, true, false}, {false, true, true},
+	} {
+		r.firewallDown, r.qosTable = tc.down, tc.qos
+		if err := p.superviseStep(s, &loop, time.Unix(int64(100+i), 0)); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case present := <-requests:
+			if !tc.want || present != tc.qos {
+				t.Fatalf("unwanted repair at %d", i)
+			}
+		default:
+			if tc.want {
+				t.Fatalf("missing repair at %d", i)
+			}
+		}
+		if v, _ := p.readSys(forwardingKeys[0]); v != "0" {
+			t.Fatal("forwarding reopened without WAN")
+		}
+	}
+}
+
+func TestFirewallReloadPreservesLiveEngine(t *testing.T) {
+	s, p, r, g := bootFixture(t)
+	if err := p.EnableBoot(s, 1); err != nil {
+		t.Fatal(err)
+	}
+	loop := supervisorState{initialized: true, generation: g.ID, pid: 12345}
+	before, _ := s.Status()
+	for i := 0; i < 3; i++ {
+		r.capture = false
+		if err := p.superviseStep(s, &loop, time.Unix(int64(i+100), 0)); err != nil {
+			t.Fatal(err)
+		}
+		after, _ := s.Status()
+		if !r.capture || r.starts != 1 || after.Record.Sequence != before.Record.Sequence || loop.pid != 12345 {
+			t.Fatalf("unexpected full recovery: capture=%t starts=%d", r.capture, r.starts)
+		}
+	}
+}
+
+func TestFirewallReloadRejectsDrift(t *testing.T) {
+	for _, test := range []string{"stop", "wan", "pid", "dns", "cache", "route", "offload", "stale", "guard", "partial", "forwarding", "after"} {
+		t.Run(test, func(t *testing.T) {
+			s, p, r, _ := bootFixture(t)
+			if err := p.EnableBoot(s, 1); err != nil {
+				t.Fatal(err)
+			}
+			boot, _ := p.readBoot()
+			ss, _ := s.Status()
+			pid := 12345
+			r.capture = false
+			switch test {
+			case "stop":
+				if err := os.WriteFile(filepath.Join(filepath.Dir(p.work), "firewall.stopped"), []byte("stop"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			case "wan":
+				r.wan = false
+			case "pid":
+				pid++
+			case "dns", "after":
+				p.probeDNS = func(state.View, bool) error {
+					if test == "dns" || r.capture {
+						return errors.New("DNS unavailable")
+					}
+					return nil
+				}
+			case "cache":
+				if err := os.Remove(filepath.Join(p.work, ss.Record.Active, "cache.db")); err != nil {
+					t.Fatal(err)
+				}
+			case "route":
+				r.route = false
+			case "offload":
+				r.kernelOffload = true
+			case "stale":
+				ss.Record.Sequence++
+			case "partial":
+				r.capture = true
+				r.drift = "missing-dns"
+				if _, ok := p.restoreCapture(s, boot, ss.Record, pid); ok {
+					t.Fatal("partial capture accepted")
+				}
+				return
+			case "guard":
+				r.drift = "missing-guard"
+			case "forwarding":
+				if err := p.writeSys(forwardingKeys[0], "0"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, ok := p.restoreCapture(s, boot, ss.Record, pid); ok || r.capture || r.starts != 1 {
+				t.Fatal("unexpected hot repair")
+			}
+		})
+	}
+}

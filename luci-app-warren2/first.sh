@@ -29,7 +29,8 @@ inspect_step() {
     status=reboot
   elif [ "$free" -ge 131072 ]; then
     next=install
-  elif [ "$(cat /sys/block/mmcblk1/mmcblk1p2/size)" = 212992 ] &&
+  elif [ "$(cat /tmp/sysinfo/board_name)" != friendlyarm,nanopi-r5c ] &&
+       [ "$(cat /sys/block/mmcblk1/mmcblk1p2/size)" = 212992 ] &&
        [ "$(cat /sys/block/mmcblk1/device/type)" = MMC ]; then
     next=expand
   fi

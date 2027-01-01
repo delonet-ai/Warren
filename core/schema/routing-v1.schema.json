@@ -8,6 +8,54 @@
     "settings": {
       "type": "object",
       "properties": {
+        "devices": {
+          "type": "array",
+          "maxItems": 129,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "source",
+              "mode",
+              "exclude"
+            ],
+            "properties": {
+              "source": {
+                "type": "string",
+                "pattern": "^(?:[0-9]{1,3}\\.){3}[0-9]{1,3}/32$"
+              },
+              "peer": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "mode": {
+                "enum": [
+                  "home",
+                  "custom"
+                ]
+              },
+              "groups": {
+                "type": "array",
+                "uniqueItems": true,
+                "maxItems": 64,
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9-]{0,62}$"
+                }
+              },
+              "exclude": {
+                "type": "boolean"
+              },
+              "vivpn": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]{0,62}$"
+              },
+              "rainy_day": {
+                "const": false
+              }
+            }
+          }
+        },
         "source_interfaces": {
           "type": "array",
           "items": {
@@ -139,7 +187,9 @@
         "mode": {
           "enum": [
             "select",
-            "urltest"
+            "urltest",
+            "follow",
+            "vivpn"
           ]
         },
         "members": {
@@ -148,7 +198,6 @@
             "type": "string",
             "pattern": "^[a-z][a-z0-9-]{0,62}$"
           },
-          "minItems": 1,
           "uniqueItems": true,
           "maxItems": 256
         },
@@ -168,6 +217,33 @@
           "type": "integer",
           "minimum": 100,
           "maximum": 10000
+        },
+        "vivpn": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "clients",
+            "dns"
+          ],
+          "properties": {
+            "clients": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "ipv4"
+              },
+              "uniqueItems": true,
+              "minItems": 1,
+              "maxItems": 16
+            },
+            "dns": {
+              "type": "string",
+              "format": "ipv4"
+            },
+            "override_direct": {
+              "type": "boolean"
+            }
+          }
         }
       },
       "required": [
@@ -210,6 +286,53 @@
                     "timeout_ms"
                   ]
                 }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "mode": {
+                "enum": [
+                  "follow",
+                  "vivpn"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "members": {
+                "maxItems": 0
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "members": {
+                "minItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "mode": {
+                "const": "vivpn"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "vivpn"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "vivpn"
               ]
             }
           }

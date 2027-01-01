@@ -272,3 +272,87 @@ func TestOrphanPublicationIsNotAdoptedAndForeignDataNotPruned(t *testing.T) {
 		t.Fatal("foreign generation missing")
 	}
 }
+
+func TestRetirePreviousAfterHopRestore(t *testing.T) {
+	s, in := fixture(t)
+	base := stage(t, s, in)
+	in.ExpectedRevision = 1
+	hop := stage(t, s, in)
+	r, _ := s.read()
+	r.Enabled = true
+	r.Protection = "active"
+	r.Active, r.Previous = hop.ID, base.ID
+	if err := s.save(&r); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := s.StagePrevious(base.ID, r.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.RetirePrevious(restored.ID, hop.ID, base.ID); err == nil {
+		t.Fatal("retired before activation")
+	}
+	r, _ = s.read()
+	r.Active, r.Previous = restored.ID, hop.ID
+	if err = s.save(&r); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.RetirePrevious(restored.ID, base.ID, hop.ID); err == nil {
+		t.Fatal("retired wrong generation")
+	}
+	if err = s.RetirePrevious(restored.ID, hop.ID, base.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.StagePrevious(hop.ID, r.Revision); err == nil {
+		t.Fatal("revived a withdrawn path")
+	}
+}
+
+func TestHopFailedActivationAndCheckpoint(t *testing.T) {
+	s, in := fixture(t)
+	base := stage(t, s, in)
+	r, _ := s.read()
+	r.Active = base.ID
+	r.Protection = "active"
+	r.Enabled = true
+	if e := s.save(&r); e != nil {
+		t.Fatal(e)
+	}
+	in.ExpectedRevision = 1
+	in.BeforePublish = func(string) error { return fault(4, "simulated write failure") }
+	if _, e := s.Stage(in); e == nil {
+		t.Fatal("checkpoint failed open")
+	}
+	r, _ = s.read()
+	if r.Desired != base.ID || r.Revision != 1 {
+		t.Fatal("changed before checkpoint")
+	}
+	var checkpoint string
+	in.BeforePublish = func(id string) error { checkpoint = id; return nil }
+	candidate := stage(t, s, in)
+	if checkpoint != candidate.ID {
+		t.Fatal("missing intent")
+	}
+	r, _ = s.read()
+	if _, e := s.StageRestore(base.ID, strings.Repeat("b", 32), r.Revision, r.Sequence, in.BeforePublish); e == nil {
+		t.Fatal("discarded unrelated desired")
+	}
+	restored, e := s.StageRestore(base.ID, candidate.ID, r.Revision, r.Sequence, in.BeforePublish)
+	if e != nil || checkpoint != restored.ID {
+		t.Fatal(e)
+	}
+	r, _ = s.read()
+	if r.Active != base.ID || r.Desired != restored.ID || r.Revision != 3 {
+		t.Fatal("failed activation recovery")
+	}
+	r.Previous, r.Active = r.Active, r.Desired
+	if err := s.save(&r); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RetirePrevious(r.Active, candidate.ID, base.ID); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := s.read(); err != nil || r.Previous != base.ID {
+		t.Fatal("removed safe base")
+	}
+}

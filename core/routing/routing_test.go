@@ -620,3 +620,42 @@ func TestLabBootstrapGroupIsExplicit(t *testing.T) {
 		t.Fatal("bootstrap listener not bound by artifact manifest")
 	}
 }
+
+func TestCachedRealIPPolicy(t *testing.T) {
+	p, creds, dir := fixture(t)
+	const lan = "192.168.1.1"
+	for _, enabled := range []bool{false, true} {
+		_, artifacts, err := renderEngine(p, creds, nil, lan, true, "", "", enabled)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw := artifacts["mihomo.yaml"]
+		if _, err = ReopenSplit(p, raw, lan, ""); err != nil {
+			t.Fatal("cannot reopen installed profile", err)
+		}
+		if _, err = ReopenSplit(p, append(raw, '\n'), lan, ""); err == nil {
+			t.Fatal("accepted modified engine config")
+		}
+	}
+	m := clone(p.model)
+	m.Lists = append(m.Lists, List{ID: "net", Owner: "user", Kind: "ipv4-cidr", PathRef: "ip.txt"})
+	m.Rules = append(m.Rules, Rule{ID: "net", Owner: "user", Phase: "block", Order: number(99), ListRef: "net", Action: "block"})
+	if e := os.WriteFile(filepath.Join(dir, "ip.txt"), []byte("203.0.113.0/24\n"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	_, files := compile(t, prepare(t, m, dir), creds)
+	config := string(files["mihomo.yaml"])
+	for _, want := range []string{`"parse-pure-ip": true`, `"force-dns-mapping": false`, `"override-destination": false`, `"rule-set:lst-net"`, `- "198.18.0.0/16"`, `"TLS":`, `"QUIC":`} {
+		if !strings.Contains(config, want) {
+			t.Errorf("missing %s", want)
+		}
+	}
+	for _, phase := range []string{"device", "exclusion"} {
+		sub := clone(m)
+		sub.Rules = slices.DeleteFunc(sub.Rules, func(r Rule) bool { return r.Phase == phase })
+		_, files := compile(t, prepare(t, sub, dir), creds)
+		if strings.Contains(string(files["mihomo.yaml"]), "parse-pure-ip") {
+			t.Fatalf("unexpected sniffing without %s", phase)
+		}
+	}
+}

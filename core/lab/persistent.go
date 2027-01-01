@@ -84,16 +84,8 @@ func (b Binding) expectedExits() ([]string, error) {
 		}
 		values = []string{b.ExpectedIPv4}
 	}
-	if len(values) == 0 || len(values) > 16 {
-		return nil, failure(2, "нужен ограниченный список expected egress IPv4")
-	}
-	seen := map[string]bool{}
-	for _, value := range values {
-		ip, e := netip.ParseAddr(value)
-		if e != nil || !ip.Is4() || !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.String() != value || seen[value] {
-			return nil, failure(2, "неверный или повторный expected egress IPv4")
-		}
-		seen[value] = true
+	if err := routing.ValidateEgressIPs(values); err != nil {
+		return nil, err
 	}
 	return values, nil
 }
@@ -230,6 +222,8 @@ func BindPersistent(root, input string) error {
 }
 
 type PersistentBackend struct {
+	settings   []routing.GroupSettings
+	feeds      []subscription
 	c          *Controller
 	binding    Binding
 	root, work string
@@ -304,7 +298,22 @@ func (p *PersistentBackend) config(v state.View) ([]byte, error) {
 	if !found {
 		return nil, failure(2, "группа post-check отсутствует")
 	}
-	if p.binding.PriorityGroup != "" {
+	if p.settings != nil {
+		channels := map[string]string{}
+		for _, ep := range m.Endpoints {
+			channels[ep.ID] = ep.ID
+		}
+		policy, err := catalogPolicy(p.binding, p.settings, channels)
+		if err != nil {
+			return nil, err
+		}
+		if err = policy.Validate(m); err != nil {
+			return nil, err
+		}
+		if err = validateManagedScope(m, p.binding); err != nil {
+			return nil, err
+		}
+	} else if p.binding.PriorityGroup != "" {
 		if err := validateSplitGroups(m, p.binding); err != nil {
 			return nil, err
 		}
@@ -327,7 +336,29 @@ func (p *PersistentBackend) config(v state.View) ([]byte, error) {
 	if p.binding.PriorityGroup != "" && !bytes.Contains(b, []byte(`"name": "`+routing.PriorityGate+`"`)) {
 		return nil, failure(2, "нет защиты приоритетной группы")
 	}
-	return append(b, routing.ProbeListeners(p.binding.ProbeGroup, p.binding.PriorityGroup)...), nil
+	extra := customIDs(p.binding, p.settings)
+	for _, id := range extra {
+		if !bytes.Contains(b, []byte(`"name": "`+routing.GateName(id, p.binding.PriorityGroup)+`"`)) {
+			return nil, failure(2, "нет защиты пользовательской группы")
+		}
+	}
+	if len(m.Settings.Devices) > 0 && (p.settings == nil || p.binding.ProbeGroup != "general") {
+		return nil, failure(2, "права устройств требуют управляемого профиля")
+	}
+	if p.settings != nil && p.binding.ProbeGroup == "general" {
+		b, e = routing.WithAWGRules(b, p.binding.ProbeGroup, p.binding.PriorityGroup, extra)
+		if e != nil {
+			return nil, e
+		}
+		if slices.ContainsFunc(m.Settings.Devices, func(d routing.DeviceAccess) bool { return d.Peer != "" }) {
+			b, e = bindDevices(b, m.Settings.Devices, awgBindings())
+			if e != nil {
+				return nil, e
+			}
+		}
+		return append(b, routing.AWGListeners(p.binding.ProbeGroup, p.binding.PriorityGroup, p.settings, extra...)...), nil
+	}
+	return append(b, routing.ManagedListeners(p.binding.ProbeGroup, p.binding.PriorityGroup, p.settings, extra...)...), nil
 }
 
 // workspace is always a mutable copy. Neither -t nor the running engine writes

@@ -1,0 +1,9 @@
+{
+ "luci-app-warren-maint": {
+   "description":"Обслуживание Warren",
+   "read":{"ubus":{"warren_maint":["status"]}},
+   "write":{"ubus":{"warren_maint":["stable","beta","upgrade","upgrade-file","protect","inspect","apply","confirm","rollback"]},
+            "file":{"/tmp/warren-maint/candidate":["write"]},
+            "cgi-io":["upload"]}
+ }
+}

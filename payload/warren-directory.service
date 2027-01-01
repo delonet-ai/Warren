@@ -1,0 +1,26 @@
+[Unit]
+Description=Warren device catalog
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=warren-directory
+Group=warren-directory
+EnvironmentFile=/etc/warren-directory.conf
+StateDirectory=warren-directory
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/local/libexec/warren-directory serve ${WARREN_ENTRY_IP}
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,55 @@
+#!/bin/sh
+# Private mount namespace. Only trusted, pinned local packages enter the rootfs.
+set -eu
+umask 022
+media=/etc/warren/vivpn-media
+base=/etc/warren/vivpn
+fs=$base/lxc/cisco/rootfs
+if [ "${1-}" = inside ]; then
+    export DEBIAN_FRONTEND=noninteractive LANG=C HOME=/root
+    printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d
+    chmod 755 /usr/sbin/policy-rc.d
+    apt-get -o APT::Update::Error-Mode=any -o Acquire::Retries=2 update
+    apt-get install -y --no-install-recommends systemd systemd-sysv dbus network-manager libgtk-3-0 libglib2.0-0t64 libstdc++6 iptables zlib1g libxml2 nftables ca-certificates xdg-utils iproute2
+    apt-get install -y --no-install-recommends /tmp/vpn.deb /tmp/posture.deb
+    if ! id ciscotest >/dev/null 2>&1; then useradd -m -s /bin/sh -u 1000 ciscotest; fi
+    [ "$(id -u ciscotest)" = 1000 ] && [ "$(id -g ciscotest)" = 1000 ] || exit 1
+    mkdir -p /etc/systemd/system/dbus.service.d /etc/NetworkManager/conf.d
+    printf '[Service]\nType=simple\n' > /etc/systemd/system/dbus.service.d/container.conf
+    printf '[main]\ndns=default\nrc-manager=file\n' > /etc/NetworkManager/conf.d/98-warren-dns.conf
+    printf '[keyfile]\nunmanaged-devices=none\n' > /etc/NetworkManager/conf.d/99-vivpn.conf
+    printf 'table inet vivpn_host {\n chain input { type filter hook input priority 0; policy drop; iifname "lo" accept; ct state established,related accept; udp sport 67 udp dport 68 accept; }\n}\n' > /etc/nftables.conf
+    systemctl enable nftables NetworkManager
+    test -x /opt/cisco/secureclient/bin/vpn
+    test -x /opt/cisco/secureclient/bin/vpnagentd
+    test -x /opt/cisco/secureclient/securefirewallposture/bin/ciscod
+    rm -f /usr/sbin/policy-rc.d /tmp/vpn.deb /tmp/posture.deb
+    apt-get clean
+    exit 0
+fi
+[ "${1-}" = namespace ] || exit 2
+[ "$(readlink /proc/1/ns/mnt)" != "$(readlink /proc/self/ns/mnt)" ] || exit 2
+mount --make-rprivate /
+mkdir -p "$fs"
+if [ ! -e "$base/.base" ]; then
+    tar -xzf "$media/ubuntu.tgz" -C "$fs"
+    : > "$base/.base"
+fi
+rm -f "$fs/etc/resolv.conf"
+cp /etc/resolv.conf "$fs/etc/resolv.conf"
+cp "$media/vpn.deb" "$media/posture.deb" "$fs/tmp/"
+cp "$media/warren-vivpn-rootfs" "$fs/tmp/install-cisco"
+mount -t proc proc "$fs/proc"
+mount -t tmpfs tmpfs "$fs/dev"
+for dev in null zero random urandom tty; do
+    touch "$fs/dev/$dev"
+    mount -o bind "/dev/$dev" "$fs/dev/$dev"
+done
+mkdir -p "$fs/dev/pts" "$fs/dev/shm"
+mount -t devpts devpts "$fs/dev/pts"
+ln -s /dev/pts/ptmx "$fs/dev/ptmx"
+ln -s /proc/self/fd "$fs/dev/fd"
+mount -t sysfs -o ro sysfs "$fs/sys"
+chroot "$fs" /bin/sh /tmp/install-cisco inside
+rm -f "$fs/tmp/install-cisco"
+: > "$base/.ready"

@@ -22,6 +22,8 @@ func runSplit(args []string, stdout, stderr io.Writer) int {
 	var engine, revision, changes, output, cases string
 	switch action {
 	case "plan":
+	case "groups":
+		f.StringVar(&changes, "changes", "", "")
 	case "check":
 		f.StringVar(&cases, "cases", "", "")
 	case "edit":
@@ -48,6 +50,13 @@ func runSplit(args []string, stdout, stderr io.Writer) int {
 	s, err := lab.LoadSplit(*input)
 	if err != nil {
 		return fail(err)
+	}
+	if action == "groups" {
+		result, err := s.PreviewGroups(changes)
+		if err != nil {
+			return fail(err)
+		}
+		return reply(stdout, "split-groups", result, []string{"Офлайн-проект. Доступность выходов и конечные IP не проверялись. Профиль не изменён."}, nil)
 	}
 	if action == "check" {
 		if cases == "" {

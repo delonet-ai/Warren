@@ -179,6 +179,7 @@ select{max-width:185px}
 .row .secondary{padding:7px 10px}
 .message:not(:empty){padding:12px 16px;background:#fff4dc;color:#854610;border-radius:10px;overflow-wrap:anywhere}
 .message:empty{display:none}
+.applied{padding:12px 16px;border-radius:10px;color:#075c48;background:#e0f7ef;overflow-wrap:anywhere}
 .steps span{font-weight:600;color:var(--muted);font-size:13px;padding:9px 12px;border-radius:10px}
 .steps span.chosen{background:#214aae;color:white}
 @container(max-width:540px){.row:has(.actions){flex-wrap:wrap}.row .actions{justify-content:start}.steps span{font-size:12px;padding:6px}.actions button{flex-grow:1}}
@@ -189,3 +190,15 @@ nav button.current:hover{background:#2b4c70;color:#fff}
 .first-use .brand,.first-use .foot{margin:0;padding:0;border:0}
 .first-use main{width:min(100%,960px);align-self:center;padding-bottom:36px}
 .message button{margin-left:12px}
+
+.group-grid{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(min(100%,295px),1fr))}
+.group-grid .card{display:flex;flex-direction:column}
+.group-grid .card>.actions{margin-top:auto;padding-top:12px}
+.group-grid .grow{overflow-wrap:anywhere}
+.entries .entry{margin:0;gap:10px;cursor:pointer;padding:7px 4px;white-space:normal;overflow-wrap:anywhere}
+.entry:has(input:checked){background:#e2ecff;border-radius:6px}
+.entry input{flex:none}
+.entry .badge{margin-left:auto}
+.row .ack{margin:0}
+.row .grow,.answer .grow{overflow-wrap:anywhere}
+.awg-qr{display:block;background:white;width:min(100%,320px);height:auto;aspect-ratio:1;margin:12px auto}

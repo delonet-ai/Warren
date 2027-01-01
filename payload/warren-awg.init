@@ -1,0 +1,11 @@
+#!/bin/sh /etc/rc.common
+START=98
+STOP=12
+
+start() {
+    /usr/libexec/warren-core awg-service start
+}
+
+stop() {
+    /usr/libexec/warren-core awg-service stop
+}

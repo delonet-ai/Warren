@@ -11,6 +11,7 @@ import (
 
 	"warren/core/lab"
 	"warren/core/state"
+	"warren/core/vps/remote"
 )
 
 func runRuntime(args []string, stdout, stderr io.Writer) int {
@@ -20,7 +21,7 @@ func runRuntime(args []string, stdout, stderr io.Writer) int {
 	}
 	action := args[0]
 	switch action {
-	case "bind", "pin-device", "apply", "reconcile", "recover", "status", "check-exit", "boot-enable", "boot-hold", "supervise":
+	case "bind", "pin-device", "apply", "reconcile", "recover", "status", "check-exit", "boot-enable", "boot-hold", "supervise", "geo-guard":
 	default:
 		return fail(argumentError())
 	}
@@ -65,10 +66,19 @@ func runRuntime(args []string, stdout, stderr io.Writer) int {
 	switch action {
 	case "pin-device":
 		e = b.PinDevice(s, expected)
+	case "geo-guard":
+		if e = b.GeoGuard(os.Stdin, stdout); e != nil {
+			return fail(e)
+		}
+		return 0
 	case "supervise":
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
-		if e = b.Supervise(ctx, s); e != nil {
+		e = b.Supervise(ctx, s, remote.AWGRepairer())
+		if ctx.Err() != nil {
+			remote.ReleaseAWGQueues()
+		}
+		if e != nil {
 			return fail(e)
 		}
 		return 0

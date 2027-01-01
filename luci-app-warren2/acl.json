@@ -1,7 +1,13 @@
 {
   "luci-app-warren2": {
-    "description": "Warren 2.0",
-    "read": { "ubus": { "warren2": ["overview", "explain"] } },
-    "write": { "ubus": { "warren2": ["expand", "install", "start", "prepare", "commit", "progress", "entries"] } }
+    "description": "Warren 2.0 · управление и перенос резервных копий",
+    "read": { "ubus": { "warren2": ["services","overview", "explain"] } },
+    "write": {
+      "cgi-io": ["upload","download"],
+      "file": {
+        "/tmp/warren-transfer/incoming": ["write"],
+        "/tmp/warren-transfer/outgoing": ["read"]
+      },
+      "ubus": { "warren2": ["vpn_credentials","service_plan","service_run","expand", "install", "start", "prepare", "commit", "progress", "entries"] } }
   }
 }

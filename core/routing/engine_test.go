@@ -44,6 +44,7 @@ func TestEngineGenerated(t *testing.T) {
 	}
 	split := os.Getenv("WARREN_SPLIT_LAB") == "1"
 	home := split && os.Getenv("WARREN_HOME_LAB") == "1"
+	single := split && !home && os.Getenv("WARREN_SINGLE_LAB") == "1"
 	priorityGroup := ""
 	wantVersion := EngineVersion
 	if split {
@@ -65,7 +66,7 @@ func TestEngineGenerated(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	template := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{"origin.example.test"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{"origin.example.test", "bank.example.test", "blocked.example.test", "other.example.test"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
 	der, e := x509.CreateCertificate(crand.Reader, template, template, &certKey.PublicKey, certKey)
 	if e != nil {
 		t.Fatal(e)
@@ -134,6 +135,14 @@ func TestEngineGenerated(t *testing.T) {
 		m, lists = clone(p.model), dir
 	}
 	m.Settings.ManagedSources = []string{"127.0.0.0/8"}
+	if home {
+		m.Settings.ManagedSources = []string{"127.0.0.1/32", "127.0.0.2/32", "127.0.0.3/32", "127.0.0.4/32"}
+		m.Settings.Devices = []DeviceAccess{
+			{Source: "127.0.0.2/32", Mode: "custom", Groups: []string{"general"}},
+			{Source: "127.0.0.3/32", Mode: "custom", Groups: []string{"aitools"}, Exclude: true},
+			{Source: "127.0.0.4/32", Mode: "custom", Groups: []string{"general", "aitools"}},
+		}
+	}
 	m.Settings.DNS = DNS{[]string{"127.0.0.1"}, []string{"127.0.0.1"}}
 	for i := range m.Endpoints {
 		ep := &m.Endpoints[i]
@@ -158,6 +167,31 @@ func TestEngineGenerated(t *testing.T) {
 		main.Flow = "none"
 		creds["lab-main"] = main
 		lists = extendedDomainLists(t, &m, lists, "aitools")
+		// Two synthetic copies compete for one name. Block/direct stay
+		// above both, even with a device-wide rule enabled.
+		for i, group := range []string{"aitools", "general"} {
+			id := "selection-" + group
+			values := "youtube.com\nbank.example.test\nblocked.example.test\n"
+			if i == 1 {
+				values = "youtube.com\nyoutu.be\n"
+			}
+			if e = os.WriteFile(filepath.Join(lists, id+".txt"), []byte(values), 0600); e != nil {
+				t.Fatal(e)
+			}
+			m.Lists = append(m.Lists, List{id, "user", "domain-suffix", id + ".txt"})
+			m.Rules = append(m.Rules, Rule{ID: id, Owner: "user", Phase: "override", Order: number(i), OverrideOf: new("proxy"), ListRef: id, Action: "route", GroupRef: group})
+		}
+		m.SyncSelectionSchema()
+		// The synthetic corporate selector starts on REJECT. No Cisco service,
+		// credentials or external DNS is present in this container.
+		m.Settings.ManagedSources = append(m.Settings.ManagedSources, "192.168.9.9/32")
+		m.Settings.Devices = append(m.Settings.Devices, DeviceAccess{Source: "172.27.86.2/32", Peer: strings.Repeat("a", 64), Mode: "custom", Groups: []string{"general", "aitools"}, ViVPN: "work"})
+		m.Groups = append(m.Groups, Group{ID: "work", Owner: "user", Mode: "vivpn", Members: []string{}, OnUnavailable: "block", ViVPN: &ViVPNPolicy{Clients: []string{"192.168.9.9"}, DNS: "10.1.1.1"}})
+		if e = os.WriteFile(filepath.Join(lists, "work.txt"), []byte("work.example.test\n"), 0600); e != nil {
+			t.Fatal(e)
+		}
+		m.Lists = append(m.Lists, List{ID: "work", Owner: "user", Kind: "domain-exact", PathRef: "work.txt"})
+		m.Rules = append(m.Rules, Rule{ID: "work", Owner: "user", Phase: "priority", Order: number(400), ListRef: "work", Action: "route", GroupRef: "work"})
 	}
 	if !split {
 		rule(&m, "ai").SourceCIDRs = []string{"127.0.0.1/32"}
@@ -170,7 +204,15 @@ func TestEngineGenerated(t *testing.T) {
 	}
 
 	p := prepare(t, m, lists)
-	_, files, e := compileEngine(p, creds, nil, "127.0.0.1", split, "", priorityGroup)
+	var extra []string
+	if single {
+		extra = []string{"general"}
+		p = p.WithGroupSettings([]GroupSettings{{ID: "general", Geo: &GeoPolicy{Main: true, Strategy: "priority", Candidates: []string{"exit-main"}}}})
+	}
+	if home {
+		extra = []string{"work"}
+	}
+	_, files, e := renderEngine(p, creds, nil, "127.0.0.1", split, "", priorityGroup, true, extra...)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -190,6 +232,13 @@ func TestEngineGenerated(t *testing.T) {
 	})
 	candidate := append(append([]byte{}, files["mihomo.yaml"]...), []byte("\"mixed-port\": 18080\n")...)
 	if home {
+		// Only the port changes for this loopback TLS fixture. The production
+		// file has already passed the syntax check above.
+		candidate = []byte(strings.ReplaceAll(string(candidate), `- "443"`, `- "18443"`))
+		candidate, e = WithAWGRules(candidate, "general", priorityGroup, extra)
+		if e != nil {
+			t.Fatal(e)
+		}
 		candidate = append(candidate, ProbeListeners("general", priorityGroup)...)
 	}
 	if e = os.WriteFile(filepath.Join(bundle, "instrumented.yaml"), candidate, 0600); e != nil {
@@ -211,8 +260,44 @@ func TestEngineGenerated(t *testing.T) {
 		t.Fatalf("engine not ready: %s", b)
 	}
 	if home {
+		t.Run("H13-cached-real-IP", func(t *testing.T) {
+			roots := x509.NewCertPool()
+			cert, err := x509.ParseCertificate(der)
+			if err != nil {
+				t.Fatal(err)
+			}
+			roots.AddCert(cert)
+			// A single real address serves different names. No DNS is done
+			// by the client. Only the exception may reach the TLS origin.
+			for _, name := range []string{"bank.example.test", "other.example.test", "blocked.example.test"} {
+				c, err := net.DialTimeout("tcp", "127.0.0.1:18080", time.Second)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_ = c.SetDeadline(time.Now().Add(4 * time.Second))
+				const dst = "127.0.0.1:18443"
+				if _, err = fmt.Fprintf(c, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", dst, dst); err != nil {
+					t.Fatal(err)
+				}
+				resp, err := http.ReadResponse(bufio.NewReader(c), &http.Request{Method: "CONNECT"})
+				if err != nil || resp.StatusCode != 200 {
+					t.Fatal("CONNECT", err)
+				}
+				client := tls.Client(c, &tls.Config{ServerName: name, RootCAs: roots})
+				err = client.Handshake()
+				_ = client.Close()
+				if (err == nil) != (name == "bank.example.test") {
+					t.Fatalf("real IP %s: %v", name, err)
+				}
+			}
+		})
 		testHomePaths(t, socket, priority, &directHits)
 		return
+	}
+	if single {
+		t.Run("single-point-two-clients", func(t *testing.T) {
+			testSingleGate(t, socket, &directHits)
+		})
 	}
 	if split {
 		testSplitPaths(t, general, &directHits)
@@ -353,9 +438,13 @@ func labProxy(t *testing.T, port, label string) net.Listener {
 func labFetch(host string) (string, error) {
 	return labFetchPort(host, "18080")
 }
-func labFetchPort(host, port string) (string, error) {
+func labFetchPort(host, port string) (string, error) { return labFetchFrom(host, port, "") }
+func labFetchFrom(host, port, src string) (string, error) {
 	p, _ := url.Parse("http://127.0.0.1:" + port)
 	tr := &http.Transport{Proxy: http.ProxyURL(p), DisableKeepAlives: true}
+	if src != "" {
+		tr.DialContext = (&net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(src)}}).DialContext
+	}
 	defer tr.CloseIdleConnections()
 	client := &http.Client{Transport: tr, Timeout: 4 * time.Second}
 	r, e := client.Get("http://" + host + ":18083/probe")
@@ -459,6 +548,40 @@ func labQueryDNS(name string) (string, error) {
 	return net.IP(b[n-4 : n]).String(), nil
 }
 
+// The first round uses the engine's initial selection. Simulate a verified
+// exit, loss and recovery, then leave it open for the actual dead-exit test.
+func testSingleGate(t *testing.T, socket string, hits *atomic.Int64) {
+	for _, choice := range []string{"", "grp-general", "REJECT", "grp-general"} {
+		if choice != "" {
+			code, _, e := labAPI(socket, "PUT", "/proxies/"+GateName("general", ""), object("name", choice))
+			if e != nil || code != 204 {
+				t.Fatal("gate", code, e)
+			}
+		}
+		for _, src := range []string{"127.0.0.2", "127.0.0.254"} {
+			for _, host := range []string{"www.common.example.test", "198.51.100.42", "other.example.test", "bank.example.test", "blocked.example.test"} {
+				before := hits.Load()
+				got, err := labFetchFrom(host, "18080", src)
+				direct := host == "other.example.test" || host == "bank.example.test"
+				denied := host == "blocked.example.test" || !direct && choice != "grp-general"
+				if denied {
+					if err == nil || hits.Load() != before {
+						t.Fatalf("leak for %s via %s", host, choice)
+					}
+					continue
+				}
+				want := "general"
+				if direct {
+					want = "direct"
+				}
+				if err != nil || got != want {
+					t.Fatalf("single %s via %s got %q want %q: %v", host, choice, got, want, err)
+				}
+			}
+		}
+	}
+}
+
 func testSplitPaths(t *testing.T, general net.Listener, directHits *atomic.Int64) {
 	for _, tc := range []struct{ name, host, want string }{
 		{"proxy-domain", "www.common.example.test", "general"},
@@ -530,6 +653,36 @@ func testHomePaths(t *testing.T, socket string, priority net.Listener, direct *a
 		check("llm.example.test", "")
 	})
 	selectGroup("grp-aitools")
+	t.Run("device-permissions", func(t *testing.T) {
+		checkFrom := func(ip, host, want string) {
+			t.Helper()
+			before := direct.Load()
+			got, e := labFetchFrom(host, "18080", "127.0.0."+ip)
+			if want == "" && e == nil || want != "" && (e != nil || got != want) || want != "direct" && before != direct.Load() {
+				t.Fatalf("client %s to %s: got %q %v want %q", ip, host, got, e, want)
+			}
+		}
+		checkFrom("2", "work.example.test", "")
+		checkFrom("2", "llm.example.test", "general")
+		checkFrom("2", "bank.example.test", "general")
+		checkFrom("2", "blocked.example.test", "")
+		checkFrom("3", "bank.example.test", "direct")
+		checkFrom("3", "llm.example.test", "priority")
+		checkFrom("3", "common.example.test", "")
+		checkFrom("4", "llm.example.test", "priority")
+		selectGroup("REJECT")
+		defer selectGroup("grp-aitools")
+		checkFrom("4", "llm.example.test", "")
+		checkFrom("4", "common.example.test", "general")
+		checkFrom("2", "llm.example.test", "general")
+	})
+	t.Run("T67-personal-selections", func(t *testing.T) {
+		check("www.youtube.com", "priority")
+		check("youtu.be", "general")
+		check("googlevideo.com", "general")
+		check("bank.example.test", "direct")
+		check("blocked.example.test", "")
+	})
 	t.Run("exact-and-pattern", func(t *testing.T) {
 		check("only.example.test", "priority")
 		check("other.only.example.test", "general")

@@ -192,6 +192,9 @@ func (c *Controller) locked(fn func() error) error {
 	return fn()
 }
 func (c *Controller) owned() (bool, error) {
+	return c.ownedTable(Table)
+}
+func (c *Controller) ownedTable(name string) (bool, error) {
 	b, e := c.run([]string{"nft", "-j", "list", "tables"}, nil)
 	if e != nil {
 		return false, failure(4, "не удалось прочитать nft inventory")
@@ -207,7 +210,7 @@ func (c *Controller) owned() (bool, error) {
 		var table struct{ Family, Name string }
 		if raw, ok := entry["table"]; ok {
 			_ = json.Unmarshal(raw, &table)
-			if table.Family == "inet" && table.Name == Table {
+			if table.Family == "inet" && table.Name == name {
 				exists = true
 			}
 		}
@@ -215,7 +218,7 @@ func (c *Controller) owned() (bool, error) {
 	if !exists {
 		return false, nil
 	}
-	b, e = c.run([]string{"nft", "-j", "list", "table", "inet", Table}, nil)
+	b, e = c.run([]string{"nft", "-j", "list", "table", "inet", name}, nil)
 	if e != nil {
 		return false, failure(4, "не удалось прочитать guard")
 	}
@@ -227,7 +230,7 @@ func (c *Controller) owned() (bool, error) {
 		var table struct{ Name, Comment string }
 		if raw, ok := entry["table"]; ok {
 			_ = json.Unmarshal(raw, &table)
-			if table.Name == Table && table.Comment == tag(c.spec) {
+			if table.Name == name && table.Comment == tag(c.spec) {
 				return true, nil
 			}
 		}
@@ -480,6 +483,10 @@ func unixRequestTimeout(socket, method, path string, timeout time.Duration) ([]b
 	return unixJSON(socket, method, path, nil, timeout)
 }
 func unixJSON(socket, method, path string, body io.Reader, timeout time.Duration) ([]byte, int, error) {
+	return unixJSONLimit(socket, method, path, body, timeout, 65536)
+}
+
+func unixJSONLimit(socket, method, path string, body io.Reader, timeout time.Duration, maxResponse int64) ([]byte, int, error) {
 	tr := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
 	}}
@@ -499,9 +506,8 @@ func unixJSON(socket, method, path string, body io.Reader, timeout time.Duration
 		return nil, 0, e
 	}
 	defer r.Body.Close()
-	const maxResponse = 65536
 	b, e := io.ReadAll(io.LimitReader(r.Body, maxResponse+1))
-	if len(b) > maxResponse {
+	if int64(len(b)) > maxResponse {
 		return nil, r.StatusCode, failure(4, "слишком большой ответ контроллера")
 	}
 	return b, r.StatusCode, e

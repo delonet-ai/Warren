@@ -27,6 +27,7 @@ type Snapshot struct {
 	patterns []*regexp.Regexp
 }
 type Prepared struct {
+	geo       map[string]*GeoPolicy
 	model     Model
 	snapshots map[string]Snapshot
 }
@@ -108,7 +109,7 @@ func Load(m Model, listDir string) (Prepared, error) {
 		return Prepared{}, e
 	}
 	m = normalize(m)
-	out := Prepared{m, map[string]Snapshot{}}
+	out := Prepared{nil, m, map[string]Snapshot{}}
 	if len(m.Lists) == 0 {
 		return out, nil
 	}

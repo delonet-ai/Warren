@@ -202,6 +202,13 @@ start_tunnel() {
   endpoint_port="$2"
   tunnel_ssh_port="$3"
   tunnel_luci_port="$4"
+  for ra_port in "$endpoint_port" "$tunnel_ssh_port" "$tunnel_luci_port"; do
+    case "$ra_port" in ''|*[!0-9]*|??????*) return 1 ;; esac
+    [ "$ra_port" -ge 1 ] && [ "$ra_port" -le 65535 ] || return 1
+  done
+  [ "$tunnel_ssh_port" -ne "$tunnel_luci_port" ] || return 1
+  case "$endpoint_host" in ''|-*|*[!A-Za-z0-9._:-]*) return 1 ;; esac
+  case "$REMOTE_ADMIN_VPS_USER" in ''|-*|*[!A-Za-z0-9._-]*) return 1 ;; esac
 
   mkdir -p "$STATE_DIR" >/dev/null 2>&1 || return 1
 
@@ -214,20 +221,22 @@ start_tunnel() {
     stop_tunnel
   fi
 
+  # Keep config values as individual arguments, including paths with spaces.
+  set -- -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=20 -o ServerAliveCountMax=3 \
+    -i "$REMOTE_ADMIN_ROUTER_KEY_PATH" -p "$endpoint_port" \
+    -R "127.0.0.1:${tunnel_ssh_port}:127.0.0.1:22" \
+    -R "127.0.0.1:${tunnel_luci_port}:127.0.0.1:80" "${REMOTE_ADMIN_VPS_USER}@${endpoint_host}"
   if command -v autossh >/dev/null 2>&1; then
-    tunnel_cmd="exec autossh -M 0 -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=20 -o ServerAliveCountMax=3 -i \"$REMOTE_ADMIN_ROUTER_KEY_PATH\" -p \"$endpoint_port\" -R 127.0.0.1:${tunnel_ssh_port}:127.0.0.1:22 -R 127.0.0.1:${tunnel_luci_port}:127.0.0.1:80 ${REMOTE_ADMIN_VPS_USER}@${endpoint_host}"
+    set -- autossh -M 0 "$@"
   else
-    tunnel_cmd="exec ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=20 -o ServerAliveCountMax=3 -i \"$REMOTE_ADMIN_ROUTER_KEY_PATH\" -p \"$endpoint_port\" -R 127.0.0.1:${tunnel_ssh_port}:127.0.0.1:22 -R 127.0.0.1:${tunnel_luci_port}:127.0.0.1:80 ${REMOTE_ADMIN_VPS_USER}@${endpoint_host}"
+    set -- ssh "$@"
   fi
-
   if command -v setsid >/dev/null 2>&1; then
-    setsid sh -c "$tunnel_cmd" >>"$LOG_FILE" 2>&1 </dev/null &
+    set -- setsid "$@"
   elif command -v nohup >/dev/null 2>&1; then
-    nohup sh -c "$tunnel_cmd" >>"$LOG_FILE" 2>&1 </dev/null &
-  else
-    sh -c "$tunnel_cmd" >>"$LOG_FILE" 2>&1 </dev/null &
+    set -- nohup "$@"
   fi
-
+  "$@" >>"$LOG_FILE" 2>&1 </dev/null &
   pid="$!"
   printf "%s\n" "$pid" > "$PID_FILE"
   {
@@ -398,13 +407,15 @@ case "${1:-daemon}" in
     shift || true
     load_config || exit 1
     ensure_state_dir
-    start_tunnel "${1:-${REMOTE_ADMIN_LOCAL_SSH_PORT:-2201}}" "${2:-${REMOTE_ADMIN_LOCAL_LUCI_PORT:-8081}}"
+    first_endpoint="$(endpoint_candidates | head -n1)"
+    target="$(split_endpoint "$first_endpoint")"
+    start_tunnel "${target% *}" "${target##* }" "${1:-$REMOTE_ADMIN_LOCAL_SSH_PORT}" "${2:-$REMOTE_ADMIN_LOCAL_LUCI_PORT}"
     ;;
   stop)
     stop_tunnel
     ;;
   *)
-    echo "Usage: warren-remote-agent {daemon|poll|status|start|stop}" >&2
+    echo "Usage: warren-remote-agent {daemon|poll|status|start [ssh_port luci_port]|stop}" >&2
     exit 2
     ;;
 esac

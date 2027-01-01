@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -22,6 +23,7 @@ import (
 const maxBundleBytes = 64 << 20
 const reserveBytes = 8 << 20
 
+var ErrBusy = fault(3, "другая операция уже выполняется")
 var idPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
 var sumPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 var buildPattern = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,64}$`)
@@ -351,7 +353,7 @@ func (s *Store) locked(fn func() error) error {
 		return fault(2, "неверный файл блокировки")
 	}
 	if e = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); e != nil {
-		return fault(3, "другая операция уже выполняется")
+		return ErrBusy
 	}
 	defer syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 	return fn()
@@ -465,6 +467,10 @@ func public(m Manifest) Generation {
 }
 
 type Input struct {
+	// Called under the writer lock before making the candidate desired.
+	// It may only checkpoint the ID in an independent journal.
+	BeforePublish                             func(string) error
+	restoreCandidate                          string
 	Bundle, Engine, EngineSHA256, EngineBuild string
 	ExpectedRevision                          uint64
 	ExpectedSequence                          uint64
@@ -494,6 +500,16 @@ func (s *Store) StagePrevious(id string, expected uint64) (Generation, error) {
 	return s.stage(Input{ExpectedRevision: expected}, id)
 }
 
+// StageRestore handles both a live candidate and a candidate that failed
+// activation. In the latter case the backend already restored the base but
+// desired still references the failed generation. Never supersede a new edit.
+func (s *Store) StageRestore(base, candidate string, expected, sequence uint64, checkpoint func(string) error) (Generation, error) {
+	if !idPattern.MatchString(base) || !idPattern.MatchString(candidate) || base == candidate || sequence == 0 || checkpoint == nil {
+		return Generation{}, fault(2, "неверная привязка отката")
+	}
+	return s.stage(Input{ExpectedRevision: expected, ExpectedSequence: sequence, BeforePublish: checkpoint, restoreCandidate: candidate}, base)
+}
+
 func (s *Store) stage(in Input, previous string) (Generation, error) {
 	var result Generation
 	e := s.locked(func() error {
@@ -507,8 +523,16 @@ func (s *Store) stage(in Input, previous string) (Generation, error) {
 		if r.Revision == ^uint64(0) {
 			return fault(3, "исчерпаны revision")
 		}
+		if previous != "" && s.Revoked(previous) || previous == "" && s.Revoked(r.Active) {
+			return fault(3, "Отозванный путь нельзя вернуть или копировать. Используйте откат к безопасной версии.")
+		}
 		if previous != "" {
-			if previous != r.Previous || r.Active == "" || r.Desired != r.Active {
+			if in.restoreCandidate != "" {
+				if r.Desired != in.restoreCandidate || !r.Enabled || r.Protection != "active" ||
+					(r.Active != previous && (r.Active != r.Desired || r.Previous != previous)) {
+					return fault(3, "состояние изменилось перед откатом")
+				}
+			} else if previous != r.Previous || r.Active == "" || r.Desired != r.Active {
 				return fault(3, "предыдущее поколение изменилось или есть кандидат")
 			}
 			m, err := s.generation(previous, r.Installation)
@@ -707,6 +731,11 @@ func (s *Store) stage(in Input, previous string) (Generation, error) {
 		if e = syncDir(filepath.Join(s.root, "generations")); e != nil {
 			return e
 		}
+		if in.BeforePublish != nil {
+			if e = in.BeforePublish(id); e != nil {
+				return e
+			}
+		}
 		r.Revision++
 		r.Desired = id
 		if e = s.save(&r); e != nil {
@@ -789,4 +818,43 @@ func (s *Store) Prune() ([]string, error) {
 		return syncDir(filepath.Join(s.root, "objects"))
 	})
 	return removed, e
+}
+
+// RetirePrevious prevents StagePrevious from reviving an explicitly withdrawn
+// path. Only detach a matching predecessor after a byte-identical restore.
+func (s *Store) RetirePrevious(active, previous, original string) error {
+	return s.locked(func() error {
+		r, e := s.read()
+		if e != nil {
+			return e
+		}
+		if r.Pending != nil || !r.Enabled || r.Protection != "active" || r.Desired != active || r.Active != active || active == "" || previous == "" || previous == original {
+			return fault(3, "проверьте активный маршрут перед отзывом")
+		}
+		if r.Previous == "" {
+			return nil
+		}
+		if r.Previous != previous && r.Previous != original {
+			return fault(3, "изменился предыдущий маршрут")
+		}
+		a, e := s.generation(active, r.Installation)
+		if e != nil {
+			return e
+		}
+		b, e := s.generation(original, r.Installation)
+		if e != nil || a.EngineSHA256 != b.EngineSHA256 || !maps.Equal(a.Files, b.Files) {
+			return fault(3, "восстановленный профиль отличается от исходного")
+		}
+		withdrawn, e := s.generation(previous, r.Installation)
+		if e != nil || withdrawn.Revision <= b.Revision || withdrawn.Revision >= a.Revision {
+			return fault(3, "нарушен порядок исходной, отзываемой и восстановленной версий")
+		}
+		// A failed candidate never became active. Restoring a clone of
+		// the still-active base leaves the safe base itself as predecessor.
+		if r.Previous == original {
+			return nil
+		}
+		r.Previous = ""
+		return s.save(&r)
+	})
 }

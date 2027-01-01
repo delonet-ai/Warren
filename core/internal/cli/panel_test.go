@@ -1,8 +1,11 @@
 package cli
 
 import (
+	"errors"
 	"strings"
 	"testing"
+	"warren/core/lab"
+	"warren/core/routing"
 )
 
 func TestPanelClosedRequest(t *testing.T) {
@@ -37,11 +40,31 @@ func TestPanelWritesAreBounded(t *testing.T) {
 		{"commit", head + `"payload":"{}","token":"0123456789abcdef0123456789abcdef"}`, true},
 		{"entries", head + `"id":"main","sequence":1,"offset":-1}`, false},
 		{"entries", head + `"id":"main","sequence":2,"offset":0}`, true},
+		{"entries", head + `"id":"main","sequence":2,"offset":0,"filter":"site","other":"direct"}`, true},
+		{"entries", head + `"id":"","sequence":2,"offset":0,"filter":"site"}`, false},
+		{"prepare", head + `"payload":"{}","other":"main"}`, false},
 		{"progress", head + `"token":"../task"}`, false},
 		{"progress", head + `"token":"0123456789abcdef0123456789abcdef"}`, true},
 	} {
 		if _, ok := decodeEditor(c.op, strings.NewReader(c.body)); ok != c.ok {
 			t.Fatal(c.op)
+		}
+	}
+}
+
+func TestPanelConflictResponses(t *testing.T) {
+	for _, service := range []bool{true, false} {
+		for cause, code := range map[error]string{lab.ErrPanelState: "stale_state", lab.ErrPanelReview: "stale_review"} {
+			r := panelFailure(cause, service)
+			if len(r) != 2 || r["code"] != code || r["error"] == "" {
+				t.Fatal(r)
+			}
+		}
+		for _, cause := range []error{errors.New("private details"), &routing.Error{Code: 4, Message: "private details"}} {
+			r := panelFailure(cause, service)
+			if len(r) != 1 || r["error"] == nil || r["error"] == "private details" {
+				t.Fatal("unexpected disclosure or retry classification")
+			}
 		}
 	}
 }

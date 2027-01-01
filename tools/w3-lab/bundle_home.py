@@ -9,10 +9,10 @@ import shutil
 import tarfile
 import tempfile
 
-from build_clean import DEV, ROUTER_FILES, build, check_contents, require, sha, verify
+from build_clean import DEV, ROUTER_FILES, build, check_contents, require, sha, verify, target_script
 
 
-def router_installer(kit, output):
+def router_installer(kit, output, board="r5s"):
     """Archive explicit files only. Also used with synthetic executables in the BusyBox lab."""
     check_contents(kit)
     archive = output / "kit.tgz"
@@ -20,6 +20,7 @@ def router_installer(kit, output):
         for name in sorted(ROUTER_FILES):
             tar.add(kit / name, arcname=name, recursive=False)
     header = Path(__file__).with_name("router-header.sh").read_text()
+    header = target_script(header, board)
     header = header.replace("@BYTES@", str(archive.stat().st_size)).replace("@SHA@", sha(archive))
     target = output / "warren.run"
     with target.open("xb") as stream, archive.open("rb") as source:
@@ -62,11 +63,11 @@ def bundle(args):
     dest.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=dest.parent) as temp:
         kit = Path(temp) / "kit"
-        build(args.engine, kit, True, args.xray_fixture)
+        build(args.engine, kit, True, args.xray_fixture, args.board)
         verify(kit, json.loads((kit / "manifest.json").read_bytes())["files_sha256"])
         output = Path(temp) / "release"
         output.mkdir()
-        router_installer(kit, output)
+        router_installer(kit, output, args.board)
         verify_release(output, kit)
         output.rename(dest)
         print("Проверен установщик OpenWrt", dest / "warren.run")
@@ -74,6 +75,7 @@ def bundle(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--board", choices=("r5s", "r5c"), default="r5s")
     for name in ("engine", "xray-fixture", "output-dir"):
         parser.add_argument("--" + name, type=Path, required=True)
     os.umask(0o077)

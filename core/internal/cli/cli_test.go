@@ -176,3 +176,53 @@ func TestRuntimeCLIRejectsHostRootAndMissingRevision(t *testing.T) {
 		t.Fatal("runtime command created host state")
 	}
 }
+
+func TestSplitGroupPreview(t *testing.T) {
+	_, _, credentials := paths(t)
+	dir := filepath.Dir(credentials)
+	if e := os.Chmod(dir, 0700); e != nil {
+		t.Fatal(e)
+	}
+	if e := os.Mkdir(filepath.Join(dir, "lists"), 0700); e != nil {
+		t.Fatal(e)
+	}
+	for _, file := range []string{"routing.json", "binding.json", "lists/blocked.txt", "lists/direct.txt", "lists/proxy.txt", "lists/proxy-ip.txt", "lists/aitools.txt", "lists/personal-ai.txt"} {
+		data, e := os.ReadFile(filepath.Join("../../../docs/warren-next/examples/home", file))
+		if e != nil {
+			t.Fatal(e)
+		}
+		if e = os.WriteFile(filepath.Join(dir, file), data, 0600); e != nil {
+			t.Fatal(e)
+		}
+	}
+	args := []string{"split", "groups", "--input-dir", dir}
+	code, r, _ := invoke(t, args...)
+	if code != 0 {
+		t.Fatal(r["errors"])
+	}
+	hash := r["data"].(map[string]any)["candidate_hash"].(string)
+	change := filepath.Join(dir, "draft.json")
+	raw := `{"version":2,"expected_candidate_hash":"` + hash + `","changes":{"groups":[{"op":"update","id":"aitools","name":"ИИ"}],"assignments":[{"list_ref":"proxy","group_ref":"aitools"}]},"queries":[{"source":"192.0.2.42","domain":"youtube.com"}]}`
+	if e := os.WriteFile(change, []byte(raw), 0600); e != nil {
+		t.Fatal(e)
+	}
+	args = append(args, "--changes", change)
+	code, r, text := invoke(t, args...)
+	if code != 0 || !strings.Contains(text, "ИИ") || strings.Contains(text, "youtube.com") || strings.Contains(text, "203.0.113.") {
+		t.Fatal("unsafe or missing preview", code)
+	}
+	data := r["data"].(map[string]any)
+	diff := data["decisions"].([]any)[0].(map[string]any)
+	if data["ready_to_apply"] != false || diff["before"].(map[string]any)["group_ref"] != "general" || diff["after"].(map[string]any)["group_ref"] != "aitools" {
+		t.Fatal("bad comparison")
+	}
+	if e := os.Chmod(change, 0644); e != nil {
+		t.Fatal(e)
+	}
+	if code, _, _ := invoke(t, args...); code != 2 {
+		t.Fatal("accepted public draft")
+	}
+	if code, _, _ := invoke(t, append(args, "--output-dir", dir)...); code != 2 {
+		t.Fatal("accepted output flag")
+	}
+}

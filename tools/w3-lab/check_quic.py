@@ -13,15 +13,6 @@ import subprocess
 import sys
 import time
 
-try:
-    from aioquic.h3.connection import H3Connection
-    from aioquic.h3.events import HeadersReceived
-    from aioquic.quic.configuration import QuicConfiguration
-    from aioquic.quic.connection import QuicConnection
-    from aioquic.quic.events import ConnectionTerminated, HandshakeCompleted
-except ImportError:
-    sys.exit("Нужен Python с aioquic. Проверено с Python 3.12 и aioquic 1.10.0.")
-
 # No user cookies, browser state, API keys, key logging, proxy env or redirects.
 HOSTS = ("chatgpt.com", "api.openai.com", "auth.openai.com", "www.cloudflare.com")
 FAKE = ipaddress.ip_network("198.18.0.0/16")
@@ -51,17 +42,48 @@ def fake_address(interface, source, router, host):
 
 
 def https(interface, source, host, address):
-    headers = checked(["/usr/bin/curl", "-q", "-4", "--noproxy", "*", "--interface", interface,
-                       "--max-time", "12", "--resolve", f"{host}:443:{address}", "-sS", "-D", "-",
-                       "-o", "/dev/null", "-w", "\n%{local_ip} %{response_code} %{http_version}",
-                       f"https://{host}/"])
+    cmd = ["/usr/bin/curl", "-q", "-4", "--noproxy", "*", "--interface", interface,
+           "--max-time", "12", "--resolve", f"{host}:443:{address}", "-sS", "-D", "-",
+           "-o", "/dev/null", "-w", "\n%{local_ip} %{response_code} %{http_version}",
+           f"https://{host}/"]
+    p = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=16)
+    if p.returncode:
+        # Keep only the code. Headers, stderr and the address can be private.
+        return {"error": "curl", "exit_code": p.returncode}
+    headers = p.stdout
     local, status, version = headers.splitlines()[-1].split()
     require(local == source, "Неверный источник HTTPS")
     return {"status": int(status), "version": version,
             "advertises_h3": bool(re.search(r'(?im)^alt-svc:.*\bh3\s*=', headers))}
 
 
+def diagnosis(probe):
+    """Describe only the last confirmed transport event. Never infer a firewall policy."""
+    if "status" in probe:
+        return {"stage": "http_response"}
+    if "error" in probe:
+        return {"stage": "probe_error"}
+    if not probe["received"]:
+        return {"stage": "no_udp_response"}
+    if probe["handshake"]:
+        return {"stage": "no_http_response"}
+    code = probe.get("close_code")
+    # RFC 9001 section 4.8. A generic alert does not identify the root cause.
+    if code is not None and 0x100 <= code <= 0x1ff:
+        return {"stage": "tls_alert", "alert": code - 0x100}
+    return {"stage": "incomplete_handshake"}
+
+
 def http3(interface, source, host, address):
+    try:
+        from aioquic.h3.connection import H3Connection
+        from aioquic.h3.events import HeadersReceived
+        from aioquic.quic.configuration import QuicConfiguration
+        from aioquic.quic.connection import QuicConnection
+        from aioquic.quic.events import ConnectionTerminated, HandshakeCompleted
+    except ImportError:
+        sys.exit("Нужен Python с aioquic. Проверено с Python 3.12 и aioquic 1.10.0.")
+
     require(host in HOSTS and ipaddress.IPv4Address(address) in FAKE, "Недопустимый адрес проверки")
     result = {"received": 0, "sent": 0, "handshake": False}
     conf = QuicConfiguration(is_client=True, alpn_protocols=["h3"], server_name=host,
@@ -142,6 +164,7 @@ def main():
                 entry[key] = probe(args.interface, source, host, address)
             except (OSError, ValueError, subprocess.SubprocessError) as err:
                 entry[key] = {"error": type(err).__name__}
+        entry["diagnosis"] = diagnosis(entry["http3"])
     print(json.dumps(report, indent=2))
     # Transport and application success are distinct. Keep a nonzero result
     # for every incomplete HTTP/3 exchange, even without an Alt-Svc advert.

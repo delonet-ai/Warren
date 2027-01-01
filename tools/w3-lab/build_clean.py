@@ -16,6 +16,7 @@ DEV = ROOT / ".warren-dev"
 SOURCES = (
     "lib/common.sh",
     "assets/expand-root.sh",
+    "payload/warren-awg.init",
     "payload/warren-routing-engine.init",
     "payload/warren-routing-core.init",
     "payload/warren-routing-guard.init",
@@ -127,15 +128,23 @@ def check_in_docker(folder, env, xray):
                                    "-test.run=^TestCleanBundle$", "-test.timeout=45s", "-test.v"],
                        check=True, timeout=60)
         if xray:
-            for home in ("0", "1"):
+            for home, single in (("0", "0"), ("0", "1"), ("1", "0")):
                 subprocess.run(isolated + ["--env=WARREN_ENGINE_LAB=1", "--env=WARREN_SPLIT_LAB=1",
-                                           "--env=WARREN_HOME_LAB=" + home,
+                                           "--env=WARREN_HOME_LAB=" + home, "--env=WARREN_SINGLE_LAB=" + single,
                                            "--sysctl=net.ipv4.ip_unprivileged_port_start=0", image, "/traffic",
                                            "-test.run=^TestEngineGenerated$", "-test.timeout=60s", "-test.v"],
                                check=True, timeout=75)
 
 
-def build(engine, output, docker, xray=None):
+def target_script(source, board):
+    """Produce a kit for exactly one board. Never accept a caller-supplied board at install time."""
+    require(board in ("r5s", "r5c"), "Неизвестная модель NanoPi")
+    require(source.count("friendlyarm,nanopi-r5s") == 1, "Не найдена единственная проверка модели")
+    return source.replace("friendlyarm,nanopi-r5s", "friendlyarm,nanopi-" + board).replace("R5S", board.upper())
+
+
+def build(engine, output, docker, xray=None, board="r5s"):
+    require(board in ("r5s", "r5c"), "Неизвестная модель NanoPi")
     output = output.resolve()
     require(output.is_relative_to(DEV) and output != DEV and not output.exists(),
             "Укажите новый каталог внутри .warren-dev")
@@ -158,7 +167,10 @@ def build(engine, output, docker, xray=None):
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / name, target)
         shutil.copyfile(INSTALLER, folder / "install.sh")
-        hashes["install.sh"] = sha(INSTALLER)
+        for name in ("install.sh", "luci-app-warren2/first.sh", "luci-app-warren2/install-ui.sh"):
+            script = folder / name
+            script.write_text(target_script(script.read_text(), board))
+            hashes[name] = sha(script)
         (folder / "bin").mkdir()
         subprocess.run(["go", "build", "-trimpath", "-buildvcs=false", "-o", folder / BINARIES[0],
                         "./cmd/warren-core"], check=True, cwd=ROOT / "core",
@@ -170,7 +182,7 @@ def build(engine, output, docker, xray=None):
             (folder / name).chmod(0o700)
         manifest = {
             "format": 2, "scope": "isolated-lab-only", "profile": "clean-split",
-            "target": {"board": "friendlyarm,nanopi-r5s", "os": "linux", "arch": "arm64",
+            "target": {"board": "friendlyarm,nanopi-" + board, "os": "linux", "arch": "arm64",
                        "openwrt": "25.12.7"},
             "core_version": caps["core_version"], "engine": pin,
             "required_packages": ["ip-full", "kmod-nft-tproxy"],
@@ -187,6 +199,7 @@ def build(engine, output, docker, xray=None):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--board", choices=("r5s", "r5c"), default="r5s")
     parser.add_argument("--engine", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--check-docker", action="store_true", help="Проверить пару ARM64 в изолированном Docker")
@@ -194,6 +207,6 @@ if __name__ == "__main__":
     args = parser.parse_args()
     os.umask(0o077)
     try:
-        build(args.engine, args.output_dir, args.check_docker, args.xray_fixture)
+        build(args.engine, args.output_dir, args.check_docker, args.xray_fixture, args.board)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         raise SystemExit(str(exc)) from None

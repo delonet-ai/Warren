@@ -14,6 +14,7 @@ type View struct {
 	EngineHome string
 	EnginePath string
 	CacheRoot  string
+	Rejoining  bool   // Reconcile of an already committed generation only.
 	RollbackID string // Set only during the post-check of a restored generation.
 }
 
@@ -289,6 +290,7 @@ func (c *Coordinator) reconcile(recoveryID string) error {
 		if e = c.backend.Activate(active); e != nil {
 			return c.degrade(&r, "")
 		}
+		active.Rejoining = true
 		if e = c.backend.Probe(active); e != nil {
 			return c.degrade(&r, "")
 		}

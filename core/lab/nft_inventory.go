@@ -113,6 +113,20 @@ func (c *Controller) inspectRules() (guard, capture bool, err error) {
 }
 
 func inspectRules(data []byte, s Spec) (bool, bool, error) {
+	return inspectTable(data, s, false)
+}
+
+// A partially damaged capture or an extra chain is not a boot guard.
+func (c *Controller) bootGuardOnly() bool {
+	b, err := c.run([]string{"nft", "-j", "list", "table", "inet", Table}, nil)
+	if err != nil {
+		return false
+	}
+	ok, _, err := inspectTable(b, c.spec, true)
+	return err == nil && ok
+}
+
+func inspectTable(data []byte, s Spec, guardOnly bool) (bool, bool, error) {
 	var doc struct{ NFTables []map[string]json.RawMessage }
 	if json.Unmarshal(data, &doc) != nil {
 		return false, false, failure(4, "неверный nft inventory")
@@ -174,5 +188,8 @@ func inspectRules(data []byte, s Spec) (bool, bool, error) {
 	}
 	want := wantedChains(s)
 	guard := owner && ingress && sources && reflect.DeepEqual(chains["guard"], want["guard"])
+	if guardOnly {
+		return guard && len(chains) == 1, false, nil
+	}
 	return guard, guard && reflect.DeepEqual(chains["capture"], want["capture"]) && reflect.DeepEqual(chains["dns"], want["dns"]), nil
 }

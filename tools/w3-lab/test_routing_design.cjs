@@ -1,0 +1,134 @@
+// Optional offline test for docs/warren-next/ui/routing.html. No LuCI or router access.
+'use strict';
+const { chromium } = require('playwright-core');
+const assert = require('node:assert/strict');
+const { resolve } = require('node:path');
+const { pathToFileURL } = require('node:url');
+
+async function test(browser, width) {
+    const p = await browser.newPage({viewport:{width,height:850}});
+    const errors = [];
+    p.on('pageerror', e => errors.push(e.message));
+    p.on('request', r => { if (!r.url().startsWith('file:')) errors.push('network request'); });
+    p.setDefaultTimeout(4000);
+    await p.clock.install();
+    await p.goto(pathToFileURL(resolve(__dirname,'../../docs/warren-next/ui/routing.html')).href);
+    const act = (name,id) => p.locator('[data-act="'+name+'"]'+(id?'[data-id="'+id+'"]':'')).first().click();
+    const tab = name => p.locator('nav [data-act="'+name+'"]').click();
+    const save = () => p.locator('#submit').click();
+    const has = async (where, re) => assert.match(await p.innerText(where),re);
+    const fits = async () => assert(await p.evaluate(() =>
+        document.documentElement.scrollWidth <= window.innerWidth &&
+        [...document.querySelectorAll('dialog[open],article')].every(n=>n.scrollWidth<=n.clientWidth+1)));
+    await fits();
+    await has('article .hero',/Алматы/);
+    await act('exits','ala');
+    await act('fail');
+    await tab('groups');
+    await has('.hero',/Астана/);
+    await act('exits','ast');
+    await act('fail');
+    await tab('groups');
+    await has('.hero',/Заблокировано/);
+    await has('.collection',/Франкфурт/);
+    await act('allow');
+    await fits();
+    await save();
+    await has('#error',/Подтвердите/);
+    await p.check('[name=consent]');
+    await save();
+    await has('.hero',/192\.0\.2\.13/);
+    await act('revoke');
+    await has('.hero',/Заблокировано/);
+    await act('allow');
+    await p.check('[name=consent]');
+    await save();
+    await p.clock.fastForward(301000);
+    await has('.hero',/Заблокировано/);
+    await tab('exits');
+    await act('fail');
+    await tab('groups');
+    await has('.hero',/Астана/);
+    await act('reset');
+
+    await tab('lists');
+    await p.fill('#search','instagram');
+    await has('#entries',/cdninstagram/);
+    await act('split');
+    await p.fill('[name=name]','Instagram');
+    await p.check('[name=entry][value="0"]');
+    await p.selectOption('[name=target]','tg');
+    await save();
+    await act('lookup');
+    await has('main',/Амстердам/);
+    await has('main',/Цюрих/);
+    await act('review');
+    await fits();
+    await has('dialog',/instagram\.com/);
+    assert.doesNotMatch(await p.innerText('dialog'),/facebook\.com/);
+    await save();
+    await tab('lists');
+    await act('revert');
+    await save();
+    await act('review');
+    await has('dialog',/Амстердам/);
+    await save();
+    await tab('rules');
+    await act('address','shop.example.org');
+    await has('main',/Напрямую/);
+    await act('address','198.51.100.5');
+    await has('main',/Meta · сети/);
+    await fits();
+
+    await tab('exits');
+    await act('newExit');
+    await p.fill('[name=name]','Мюнхен');
+    await p.selectOption('[name=cc]','DE');
+    await save();
+    await has('article',/Мюнхен/);
+    await tab('groups');
+    await act('group');
+    await fits();
+    await p.fill('[name=name]','Кино');
+    await p.check('[name=lists][value=yt]');
+    assert(await p.isDisabled('[name=exits][value=fra]'));
+    await p.check('[name=exits][value=ber]');
+    await p.check('[name=geo][value=DE]');
+    await save();
+    await has('article',/YouTube/);
+    await act('lists','yt');
+    await has('.hero',/Кино → Берлин/);
+    await act('assign');
+    await p.selectOption('[name=target]','main');
+    await save();
+    await tab('groups');
+    assert.doesNotMatch(await p.innerText('article'),/YouTube/);
+    await act('discard');
+    await fits();
+    assert.doesNotMatch(await p.innerText('.collection'),/Кино/);
+    await tab('lists');
+    await act('assign');
+    await p.selectOption('[name=target]','pin-ber');
+    await save();
+    await has('article',/Берлин/);
+    await act('discard');
+    await act('assign');
+    await act('fromList');
+    assert(await p.isChecked('[name=lists][value=yt]'));
+    await p.fill('[name=name]','Кино');
+    await p.check('[name=exits][value=ber]');
+    await save();
+    await has('article',/YouTube/);
+    await has('article',/Берлин/);
+    assert.deepEqual(errors,[]);
+    await p.close();
+    console.log('OK',width);
+}
+(async()=>{
+    const browser=await chromium.launch({channel:'chrome',headless:true});
+    try {
+        for (const width of [1400,390]) await test(browser,width);
+    } finally {
+        await browser.close();
+    }
+})().catch(e=>{ console.error(e); process.exitCode=1; });

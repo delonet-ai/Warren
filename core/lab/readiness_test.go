@@ -112,3 +112,66 @@ func TestNoContentAfterCaptureRollsBack(t *testing.T) {
 		t.Fatal("previous generation was not restored")
 	}
 }
+
+func TestResolverAnswer(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		ok   bool
+	}{
+		{`{"Status":0,"Answer":[{"type":1,"data":"93.184.216.34"}]}`, true},
+		{`{"Status":0,"Answer":[{"type":1,"data":"198.18.0.8"}]}`, false},
+		{`{"Status":0,"Answer":[{"type":1,"data":"192.168.1.1"}]}`, false},
+		{`{"Status":3}`, false},
+		{`{"Answer":[{"type":1,"data":"93.184.216.34"}]}`, false},
+		{`{"Status":0,"TC":true,"Answer":[{"type":1,"data":"93.184.216.34"}]}`, false},
+	} {
+		c := versionServer(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != "GET" || r.URL.RequestURI() != "/dns/query?name=example.org&type=A" {
+				t.Error("unexpected diagnostic")
+				return
+			}
+			io.WriteString(w, tc.body)
+		})
+		if resolverAnswer(filepath.Join(c.home, "engine")) != tc.ok {
+			t.Fatal(tc.body)
+		}
+	}
+}
+
+func TestResolverFresh(t *testing.T) {
+	names := make(chan string, 2)
+	for _, tc := range []struct {
+		fields string
+		ok     bool
+	}{
+		{`"Status":0`, true},
+		{`"Status":3`, true},
+		{`"Status":2`, false},
+		{`"Status":0,"TC":true`, false},
+		{`"Status":0,"Answer":[{"Type":1,"Data":"192.0.2.1"}]`, false},
+		{`"Status":0,"Question":[]`, false},
+		{`"Status":3,"Question":[{"Name":"example.org.","Qtype":1,"Qclass":1}]`, false},
+	} {
+		c := versionServer(t, func(w http.ResponseWriter, r *http.Request) {
+			name := r.URL.Query().Get("name")
+			if r.Method != "GET" || r.URL.Path != "/dns/query" || r.URL.Query().Get("type") != "A" || !strings.HasPrefix(name, "wrn-") || !strings.HasSuffix(name, ".example.org") || len(name) != len("wrn-.example.org")+24 {
+				t.Error("unexpected diagnostic")
+				return
+			}
+			if tc.ok {
+				names <- name
+			}
+			body := `"Question":[{"Name":"` + name + `.","Qtype":1,"Qclass":1}],`
+			if strings.Contains(tc.fields, "Question") {
+				body = ""
+			}
+			io.WriteString(w, "{"+body+tc.fields+"}")
+		})
+		if resolverFresh(filepath.Join(c.home, "engine")) != tc.ok {
+			t.Fatal(tc.fields)
+		}
+	}
+	if len(names) != 2 || <-names == <-names {
+		t.Fatal("reused diagnostic name")
+	}
+}

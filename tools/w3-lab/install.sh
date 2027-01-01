@@ -43,7 +43,7 @@ for path in /etc/config/podkop /etc/init.d/podkop /usr/bin/sing-box /usr/bin/mih
 done
 [ "$(nft list tables)" = 'table inet fw4' ] || abort_install "Нужна штатная таблица fw4 без других перехватчиков."
 pending=/etc/warren/.install-pending
-targets="/usr/libexec/warren-core /usr/libexec/warren-routing-firewall-stop /etc/init.d/warren-routing-engine /etc/init.d/warren-routing-guard /etc/init.d/warren-routing-core"
+targets="/etc/init.d/warren-awg /usr/libexec/warren-core /usr/libexec/warren-routing-firewall-stop /etc/init.d/warren-routing-engine /etc/init.d/warren-routing-guard /etc/init.d/warren-routing-core"
 resume=0
 if [ -e /etc/warren ] || [ -L /etc/warren ]; then
   { [ "$action" = install ] || [ "$action" = bootstrap ]; } && [ ! -L /etc/warren ] && [ ! -e "$store" ] && [ ! -L "$store" ] &&
@@ -84,6 +84,8 @@ case "$action" in
     sh luci-app-warren2/first.sh init
     exit 0 ;;
   expand)
+    [ "$(cat /tmp/sysinfo/board_name)" != friendlyarm,nanopi-r5c ] ||
+      abort_install "На R5C нужна заранее подготовленная ext4. Разметка не менялась."
     # Only the stock eMMC layout seen on the clean target is supported.
     [ "$(cat /sys/block/mmcblk1/device/type)" = MMC ] &&
       [ "$(cat /sys/block/mmcblk1/mmcblk1p2/size)" = 212992 ] &&
@@ -101,6 +103,11 @@ case "$action" in
     reboot
     exit 0 ;;
   packages)
+    if [ "$(cat /tmp/sysinfo/board_name)" = friendlyarm,nanopi-r5c ]; then
+      ip -j -4 rule show >/dev/null && apk info -e kmod-nft-tproxy >/dev/null ||
+        abort_install "Установите офлайн-зависимости R5C перед запуском мастера."
+      exit 0
+    fi
     apk update
     apk add ip-full kmod-nft-tproxy
     exit 0 ;;
@@ -165,6 +172,7 @@ place_file() {
   created="$dest $created"
   ln "$staged" "$dest"
 }
+place_file warren-awg.init /etc/init.d/warren-awg
 place_file warren-routing-engine.init /etc/init.d/warren-routing-engine
 place_file warren-routing-guard.init /etc/init.d/warren-routing-guard
 place_file warren-routing-core.init /etc/init.d/warren-routing-core

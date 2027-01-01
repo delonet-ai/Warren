@@ -2,7 +2,7 @@ package lab
 
 import (
 	"encoding/json"
-	"net/netip"
+
 	"path/filepath"
 	"slices"
 	"strings"
@@ -30,10 +30,11 @@ func (p *PersistentBackend) Panel(s *state.Store, q *routing.Query) (map[string]
 		return nil, e
 	}
 	result := map[string]any{"schema": 1, "enabled": r.Enabled, "revision": r.Revision, "sequence": r.Sequence, "pending": r.Pending != nil, "aligned": r.Active != "" && r.Active == r.Desired, "protection": r.Protection, "engine": PatchedEngineVersion, "core": routing.CompilerVersion, "setup": canStartPanel(r, p.binding)}
-	for _, k := range []string{"boot_protection_armed", "boot_protection_valid", "guard_present", "engine_ready", "cache_identity_valid", "capture_present", "priority_gate", "runtime_healthy", "observation_valid", "wan_up", "fw4_present", "kernel_flow_offload", "forwarding_fallback_closed"} {
+	for _, k := range []string{"dns_ready", "group_gates", "boot_protection_armed", "boot_protection_valid", "guard_present", "engine_ready", "cache_identity_valid", "capture_present", "priority_gate", "runtime_healthy", "observation_valid", "wan_up", "fw4_present", "kernel_flow_offload", "forwarding_fallback_closed"} {
 		result[k] = facts[k]
 	}
 	result["editable"] = editable(r, p.binding)
+	result["feeds"] = p.feedStatus()
 	result["staged"] = r.Active != "" && r.Active != r.Desired
 	if r.Last != nil {
 		result["last"] = r.Last.Result
@@ -50,8 +51,9 @@ func (p *PersistentBackend) Panel(s *state.Store, q *routing.Query) (map[string]
 		result["plan_error"] = true
 	} else {
 		result["plan_revision"] = rev
-		split := (&Split{plan: plan, binding: p.binding}).Summary()
-		for _, key := range []string{"interfaces", "managed_sources", "groups", "via", "priority_group", "probe_group", "final_action", "block_ipv6_on_source_interfaces"} {
+		result["devices"] = append([]routing.DeviceAccess{}, plan.Model.Settings.Devices...)
+		split := (&Split{settings: p.settings, plan: plan, binding: p.binding}).Summary()
+		for _, key := range []string{"catalog", "interfaces", "managed_sources", "groups", "via", "priority_group", "probe_group", "final_action", "block_ipv6_on_source_interfaces"} {
 			result[key] = split[key]
 		}
 		lists := []any{}
@@ -61,27 +63,61 @@ func (p *PersistentBackend) Panel(s *state.Store, q *routing.Query) (map[string]
 		result["lists"] = lists
 		rules := []any{}
 		for _, v := range plan.Model.Rules {
-			rules = append(rules, map[string]any{"id": v.ID, "phase": v.Phase, "list": v.ListRef, "action": v.Action, "group": v.GroupRef})
+			rules = append(rules, map[string]any{"id": v.ID, "phase": v.Phase, "list": v.ListRef, "action": v.Action, "group": v.GroupRef, "override_of": v.OverrideOf, "scoped": len(v.SourceCIDRs) > 0})
 		}
 		result["rules"] = rules
 		if q != nil {
 			if len(p.binding.Sources) != 1 || len(p.binding.Interfaces) != 1 {
 				return nil, failure(2, "нужен один источник")
 			}
-			src, err := netip.ParsePrefix(p.binding.Sources[0])
-			if err != nil || src.Bits() != 32 {
+			src, err := p.binding.exampleSource()
+			if err != nil {
 				return nil, failure(2, "нужен один адрес")
 			}
-			q.Source = src.Addr().String()
+			q.Source = src
 			q.Interface = p.binding.Interfaces[0]
-			decision, err := prepared.Explain(*q)
+			trace, err := prepared.Inspect(*q)
 			if err != nil {
 				return nil, err
 			}
-			decision.Basis = "generation-model"
-			result = map[string]any{"schema": 1, "plan_revision": rev, "decision": decision}
+			trace.Decision.Basis = "generation-model"
+			result = map[string]any{"schema": 1, "plan_revision": rev, "decision": trace.Decision, "matches": trace.Matches, "conflict": trace.Conflict, "conditional": trace.Conditional}
 		} else if facts["runtime_healthy"] == true && r.Active != "" {
-			result["selected"] = panelSelection(filepath.Join(p.work, r.Active, "run/controller.sock"), plan.Model.Groups)
+			if slices.ContainsFunc(p.settings, func(cfg routing.GroupSettings) bool { return cfg.Geo != nil }) {
+				// Project only the exception flag. IPs, timestamps and nonces stay in the admin RPC.
+				if report, err := p.geoCall(geoRequest{Sequence: r.Sequence}); err == nil {
+					temporary := map[string]bool{}
+					for id, status := range report.Groups {
+						temporary[id] = status.Temporary != ""
+					}
+					result["temporary_groups"] = temporary
+				}
+			}
+			groups := slices.Clone(plan.Model.Groups)
+			for i, g := range groups {
+				for _, cfg := range p.settings {
+					if cfg.ID == g.ID && cfg.Geo != nil {
+						groups[i].Members = cfg.Geo.Candidates
+					}
+				}
+			}
+			selected := panelSelection(filepath.Join(p.work, r.Active, "run/controller.sock"), groups)
+			gates, _ := result["group_gates"].(map[string]string)
+			for _, g := range groups {
+				if g.Mode == "follow" && gates != nil {
+					gates[g.ID] = gates["general"]
+					if gates[g.ID] == "" {
+						gates[g.ID] = "enabled"
+					}
+					if id := selected["general"]; id != "" {
+						selected[g.ID] = id
+					}
+				}
+				if g.Mode == "vivpn" && gates[g.ID] == "enabled" {
+					selected[g.ID] = "ViVPN"
+				}
+			}
+			result["selected"] = selected
 		}
 	}
 	fresh, e := s.Status()
@@ -90,16 +126,29 @@ func (p *PersistentBackend) Panel(s *state.Store, q *routing.Query) (map[string]
 	}
 	return result, nil
 }
+
+// Read a bounded snapshot regardless of the group count. Only return
+// known member IDs, never arbitrary names or the controller response.
+type proxyChoice struct {
+	Now string
+	All []string
+}
+
+func proxySnapshot(socket string) map[string]proxyChoice {
+	var reply struct{ Proxies map[string]proxyChoice }
+	b, code, e := unixJSONLimit(socket, "GET", "/proxies", nil, time.Second, 4<<20)
+	if e != nil || code != 200 || json.Unmarshal(b, &reply) != nil {
+		return nil
+	}
+	return reply.Proxies
+}
 func panelSelection(socket string, groups []routing.Group) map[string]string {
 	out := map[string]string{}
+	choices := proxySnapshot(socket)
 	for _, g := range groups {
-		if len(groups) > 2 {
-			break
-		}
-		b, code, e := unixRequestTimeout(socket, "GET", "/proxies/grp-"+g.ID, 400*time.Millisecond)
-		var reply struct{ Now string }
-		if e == nil && code == 200 && json.Unmarshal(b, &reply) == nil && strings.HasPrefix(reply.Now, "ep-") && slices.Contains(g.Members, reply.Now[3:]) {
-			out[g.ID] = reply.Now[3:]
+		name := choices["grp-"+g.ID].Now
+		if id, ok := strings.CutPrefix(name, "ep-"); ok && slices.Contains(g.Members, id) {
+			out[g.ID] = id
 		}
 	}
 	return out

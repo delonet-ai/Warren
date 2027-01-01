@@ -1241,6 +1241,9 @@ Warren TG bot
 /corp_dns wiki.example.com - резолвить имя через корп-туннель
 /corp_allow 192.168.1.50 - пустить адрес из LAN в корпсеть
 /status
+/warren · состояние Warren 2.0
+/warren_add example.org · добавить в общий пул
+/warren_remove example.org · убрать из chat-proxy
 HELP_EOF
 }
 
@@ -1604,6 +1607,14 @@ handle_command() {
         send_keyboard "$chat_id" "Podkop переключен на endpoint #${arg}." "$(main_keyboard)"
       else
         send_keyboard "$chat_id" "Не нашёл endpoint #${arg}." "$(endpoint_choose_keyboard)"
+      fi
+      ;;
+    /warren|/warren_add|/warren_remove|/warren_apply)
+      if [ -x /usr/libexec/warren-core ] && [ -f /etc/warren/telegram-chat ] &&
+         w2_reply="$(/usr/libexec/warren-core chat "$chat_id" "$cmd" "$arg" 2>/dev/null)"; then
+        send_message "$chat_id" "$w2_reply"
+      else
+        send_message "$chat_id" "Warren 2.0 не подтвердил запрос. Проверьте права чата, команду и актуальность плана."
       fi
       ;;
     /status)

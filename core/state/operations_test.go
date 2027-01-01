@@ -449,3 +449,36 @@ func TestReviewedPolicyAndRollback(t *testing.T) {
 		t.Fatal("tamper")
 	}
 }
+
+type probeHistory struct {
+	*fakeBackend
+	rejoined []bool
+}
+
+func (b *probeHistory) Probe(v View) error {
+	b.rejoined = append(b.rejoined, v.Rejoining)
+	return b.fakeBackend.Probe(v)
+}
+
+func TestOnlyCommittedRestartDefersProbe(t *testing.T) {
+	s, in := fixture(t)
+	stage(t, s, in)
+	b := &probeHistory{fakeBackend: backend()}
+	manager := NewCoordinator(s, b)
+	if err := manager.Apply(1); err != nil {
+		t.Fatal(err)
+	}
+	b.running = ""
+	if err := manager.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	in.ExpectedRevision = 1
+	next := stage(t, s, in)
+	b.failProbe[next.ID] = true
+	if err := manager.Apply(2); routing.ExitCode(err) != 4 {
+		t.Fatal(err)
+	}
+	if got := b.rejoined; len(got) != 4 || got[0] || !got[1] || got[2] || got[3] {
+		t.Fatal("unexpected restart flag during apply, reboot, candidate or rollback", got)
+	}
+}

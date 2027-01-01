@@ -8,7 +8,7 @@
 @media(max-width:650px){.scenes{padding:10px;font-size:12px;margin-bottom:0}}
 </style>
 <nav class="scenes"><b>Сценарий</b>
-<a href="#portal">С нуля</a><a href="#wizard">Профиль</a><a href="#home">Рабочая сеть</a><a href="#setup">Первый запуск</a><a href="#ai">Отказ AItools</a><a href="#wan">Потеря WAN</a>
+<a href="#portal">С нуля</a><a href="#wizard">Профиль</a><a href="#home">Рабочая сеть</a><a href="#paths">Пути VPS</a><a href="#setup">Первый запуск</a><a href="#ai">Отказ AItools</a><a href="#wan">Потеря WAN</a>
 </nav>
 <div id="panel"></div>
 <script src="panel.js"></script>
@@ -39,7 +39,7 @@ for(const [phase,id,kind,count] of items){
         action:phase==='block'?'block':phase==='exclusion'?'direct':'route'});
 }
 window.addEventListener('hashchange',()=>location.reload());
-document.querySelector('a[href="'+(['#portal','#wizard','#setup','#ai','#wan'].includes(location.hash)?location.hash:'#home')+'"]').setAttribute('aria-current','page');
+document.querySelector('a[href="'+(['#portal','#wizard','#setup','#ai','#wan','#paths'].includes(location.hash)?location.hash:'#home')+'"]').setAttribute('aria-current','page');
 const fresh=location.hash==='#setup';
 let model=fresh?{...demo,setup:true,revision:1,plan_revision:1,enabled:false,aligned:false,protection:'disabled',priority_gate:'unknown',
     guard_present:false,engine_ready:false,runtime_healthy:false,cache_identity_valid:false,capture_present:false,boot_protection_valid:false,selected:{},last:''}:demo;
@@ -49,17 +49,55 @@ if(location.hash==='#portal')model={schema:1,portal:true,next:'expand',status:'r
 if(location.hash==='#wizard')model={schema:1,fresh:true,setup:true,sequence:0,revision:0,lan:'192.0.2.1',prefix:'192.0.2.0/24'};
 let pending;
 const sampleLists=new Map(demo.lists.map(x=>[x.id,Array.from({length:x.count},(_,k)=>'site'+k+'.example.org')]));
-const ipSets={dns:'1.1.1.1',upstream:'1.1.1.1',general:['203.0.113.25'],ai:['203.0.113.26']};
+const ipSets={geo:{},custom:{},dns:'1.1.1.1',upstream:'1.1.1.1',general:['203.0.113.25'],ai:['203.0.113.26']};
+if(location.hash==='#paths'){
+    const members=['berlin-vless','berlin-reverse','berlin-hop','oslo-vless'];
+    const paths=members.map((endpoint,i)=>({endpoint,kind:['direct','reverse','hop','direct'][i],ipv4:i===3?'203.0.113.27':'203.0.113.25'}));
+    ipSets.general.push('203.0.113.27');
+    ipSets.path_policies={general:{paths,auto_return:false}};
+    model.groups[0]={id:'general',mode:'urltest',members,failover:'priority',path_kinds:Object.fromEntries(paths.map(p=>[p.endpoint,p.kind])),auto_return:false};
+    model.via={};model.selected.general=members[0];model.group_gates={general:'enabled',aitools:'enabled'};
+    ipSets.geo.general={active:members[0],samples:members.map((exit,i)=>({exit,ip:paths[i].ipv4,udp:paths[i].ipv4,ms:60+i*30,checked:new Date()}))};
+}
 // Local navigation fixture only. No persistence, network or real credentials.
+function demoCatalog(profile,ids){
+    const rows=[...ids].map(id=>{
+        const group=profile.groups.find(g=>g.members.includes(id));
+        const kind=group?.path_kinds?.[id];
+        return {id,via:profile.via[id],group:group?.id,can_change_ip:!kind||kind==='direct'};
+    });
+    for(const id of new Set(Object.values(profile.via))){
+        rows.push({id,transit:true,can_change_ip:true,dependents:Object.keys(profile.via).filter(x=>profile.via[x]===id)});
+    }
+    return rows;
+}
+if(model.groups)model.catalog=demoCatalog(model,model.groups.flatMap(g=>g.members));
 async function previewPlan(payload){
     const c=JSON.parse(payload);
     const next=model.fresh?{...demo,setup:true,enabled:false,fresh:false,aligned:false,protection:'disabled',
-        groups:[],via:{},priority_group:'',selected:{},lists:[],rules:[],managed_sources:[c.client+'/32'],
+        groups:[],via:{},priority_group:'',selected:{},lists:[],rules:[],managed_sources:[c.client.includes('/')?c.client:c.client+'/32'],catalog:[],feeds:[],
         runtime_healthy:false,capture_present:false,boot_protection_valid:false,guard_present:false}:structuredClone(model);
     next.revision=next.plan_revision=model.revision+1;next.sequence=model.sequence+1;
     const lists=new Map(sampleLists),ips=structuredClone(ipSets);
+    if(c.device){
+        next.devices=(next.devices||[]).filter(v=>v.source!==c.device.source);
+        if(c.device.mode!=='reset')next.devices.push(c.device);
+    }
+    if(c.geo_action){
+        const a=c.geo_action,s=ips.geo[a.group];
+        s.history=[{at:new Date(),kind:a.revoke?'revoke':'grant',from:s.active,to:a.exit,reason:'manual'},...(s.history||[])];
+        s.temporary=s.active=a.revoke?'':a.exit;
+        s.remaining=a.minutes*60;(next.temporary_groups??={})[a.group]=!!s.temporary;s.nonce+='1';
+        next.sequence=model.sequence;next.revision=next.plan_revision=model.revision;
+        pending={next,lists,ips};return {token:'preview'};
+    }
     if(c.dns){ips.dns=c.dns;ips.upstream=c.upstream||c.dns;}
+    const catalog=new Set(next.catalog?.filter(v=>!v.transit).map(v=>v.id)||next.groups.flatMap(g=>g.members));
     for(const e of c.exits||[]){
+        if(e.server)continue;
+        if(e.remove)catalog.delete(e.id);
+        else if(e.group!=='transit')catalog.add(e.id);
+        if(e.group==='catalog'){if(e.via)next.via[e.id]=e.via;else delete next.via[e.id];continue;}
         if(e.remove){
             next.groups.forEach(g=>g.members=g.members.filter(x=>x!==e.id));delete next.via[e.id];continue;
         }
@@ -77,13 +115,52 @@ async function previewPlan(payload){
         if(x.mode){g.mode=x.mode;g.interval_seconds=x.interval_seconds;g.timeout_ms=x.timeout_ms;}
         if(x.member)g.members=[x.member,...g.members.filter(id=>id!==x.member)];
     }
+    if(c.single_point){
+        const g=next.groups[0];
+        g.mode='urltest';g.failover='priority';next.selected.general=g.members[0];
+        for(const id of c.single_point.sources){
+            const parts=id==='inside'?[id]:[id,id+'-ip'];
+            next.feeds.push({id,phase:'normal',source:id,via:'general',hours:168,updated:Math.floor(Date.now()/1000),parts});
+            parts.forEach((part,i)=>c.lists.push({id:part,phase:'normal',kind:i?'ipv4-cidr':'domain-suffix',op:'create',text:i?'192.0.2.0/24':id+'.example.org'}));
+        }
+    }
+    let feed;
+    if(c.feed){
+        const x=c.feed;
+        next.feeds=next.feeds||[];
+        const item=next.feeds.find(y=>y.id===x.id);
+        feed={added:0,removed:0};
+        if(x.op==='add'){
+            const parts=[x.id];
+            if(['meta','telegram','cloudflare'].includes(x.source))parts.push(x.id+'-ip');
+            if(parts.some(id=>lists.has(id)))return {error:'Укажите другое имя.'};
+            next.feeds.push({id:x.id,phase:x.phase,source:x.source,via:x.via,hours:x.hours,updated:Math.floor(Date.now()/1000),parts});
+            c.lists=parts.map((id,i)=>({id,phase:x.phase,kind:i?'ipv4-cidr':'domain-suffix',op:'create',text:i?'192.0.2.0/24':'demo.example.org'}));
+            feed.added=parts.length;
+        }else if(x.op==='settings'){
+            if(x.phase!==item.phase)c.lists=item.parts.map(id=>({id,op:'move',phase:x.phase}));
+            Object.assign(item,x);
+        }else if(['detach','remove'].includes(x.op)){
+            if(x.op==='remove')c.lists=item.parts.map(id=>({id,op:'delete'}));
+            next.feeds=next.feeds.filter(y=>y!==item);
+        }else if(x.op==='restore')item.hours=0;
+    }
+    if(c.selection){
+        const x=c.selection;
+        c.lists=[{id:x.id,op:'create',kind:next.lists.find(l=>l.id===x.from).kind,phase:'override',text:x.entries.join('\n')}];
+    }
     for(const x of c.lists||[]){
+        if(x.op==='move'){
+            const r=next.rules.find(y=>y.list===x.id);
+            if(!r.override_of)r.phase=x.phase;r.group=x.phase==='priority'?'aitools':'general';continue;
+        }
+        if(x.op==='remove'&&next.rules.some(r=>r.list===x.id&&r.override_of)&&lists.get(x.id).every(v=>x.text.split('\n').includes(v)))x.op='delete';
         if(x.op==='delete'){
             next.lists=next.lists.filter(l=>l.id!==x.id);next.rules=next.rules.filter(r=>r.list!==x.id);lists.delete(x.id);continue;
         }
         if(x.op==='create'){
             next.lists.push({id:x.id,kind:x.kind});
-            next.rules.push({id:x.id,list:x.id,phase:x.phase,group:x.phase==='priority'?'aitools':'general',
+            next.rules.push({id:x.id,list:x.id,phase:x.phase,override_of:c.selection?.from,group:c.selection?.group||(x.phase==='priority'?'aitools':'general'),
                 action:({block:'block',exclusion:'direct'})[x.phase]||'route'});
         }
         const old=lists.get(x.id)||[],rows=x.text.split(/\r?\n/).filter(Boolean);
@@ -92,21 +169,99 @@ async function previewPlan(payload){
     }
     if(c.full!=null)next.rules=next.rules.filter(x=>x.phase!=='device');
     if(c.full)next.rules.push({id:'device',phase:'device',action:'route',group:'general'});
+    for(const v of c.routing?.groups||[]){
+        if(v.op==='delete'){
+            next.groups=next.groups.filter(g=>g.id!==v.id);
+            delete ips.custom[v.id];continue;
+        }
+        let group=next.groups.find(g=>g.id===v.id);
+        if(!group){group={id:v.id};next.groups.push(group);}
+        Object.assign(group,{name:v.name,members:v.members,mode:v.mode||next.groups.find(x=>x.id===v.template_ref)?.mode});
+        if(v.failover!==undefined)group.failover=v.failover;
+        if(v.path_policy){
+            const pp=v.path_policy;
+            (ips.path_policies??={})[v.id]=pp;
+            group.path_kinds=pp.paths.length?Object.fromEntries(pp.paths.map(p=>[p.endpoint,p.kind])):undefined;
+            group.auto_return=pp.auto_return;
+        }
+        if(group.failover){
+            (next.group_gates??={})[v.id]='enabled';
+            next.selected[v.id]=v.members[0];
+            ips.geo[v.id]={active:v.members[0],since:new Date(),samples:v.members.map((exit,i)=>({exit,ms:72+i,checked:new Date()}))};
+        }
+        if(v.geo){
+            group.geo=v.geo.countries.length?v.geo:null;
+            const country='DE',ip=(v.expected_egress_ipv4s||ips.ai)[0];
+            ips.geo[v.id]={nonce:'preview',counters:{checks:16,retries:1,recovered:1,failed:0},samples:[{exit:v.members[0],ip,udp:ip,country,ms:72,checked:new Date(),reason:v.geo.countries.includes(country)?'':'country'}]};
+        }
+        if(v.expected_egress_ipv4s)ips.custom[v.id]=v.expected_egress_ipv4s;
+    }
+    for(const a of c.routing?.assignments||[]){
+        const r=next.rules.find(v=>v.list===a.list_ref);
+        r.group=a.group_ref;
+        const phase=r.group===next.probe_group?'normal':'priority';
+        if(!r.override_of&&r.phase!==phase){
+            r.phase=phase;next.rules.splice(next.rules.indexOf(r),1);next.rules.push(r);
+        }
+    }
+    const levels=['block','exclusion','override','priority','device','normal'];
+    next.rules.sort((a,b)=>levels.indexOf(a.phase)-levels.indexOf(b.phase)||(c.rule_order?c.rule_order.indexOf(a.id)-c.rule_order.indexOf(b.id):0));
+    const effects=[];
+    if(c.selection){
+        const example=(m,values,name)=>{
+            const hits=m.rules.filter(r=>values.get(r.list)?.includes(name)),first=hits[0];
+            return {matches:hits.map(r=>r.id),conflict:hits.some(r=>r.group!==first.group),decision:{action:first.action,rule_id:first.id,group_ref:first.group}};
+        };
+        for(const entry of c.selection.entries.slice(0,3))effects.push({entry,kind:c.lists[0].kind,before:example(model,sampleLists,entry),after:example(next,lists,entry)});
+    }
+    next.catalog=demoCatalog(next,catalog);
+    next.group_gates=Object.fromEntries(next.groups.filter(g=>g.id!==next.probe_group||g.failover).map(g=>[g.id,'enabled']));
     pending={next,lists,ips};
-    return {...next,token:'preview',apply:!!model.enabled};
+    return {...next,feed,effects,token:'preview',apply:!!model.enabled};
 }
+const demoServices={pairs:[{name:'berlin',plans:[{operation_id:'abc123def456',state:'active',current:true,persistent:true,port:38570,entry_node_id:'moscow',exit_node_id:'berlin',sni:'origin.warren.test',country:'DE',paths:{order:['direct','reverse'],direct_id:'west'}}]}],modules:{awg:'ready',awg_managed:true,awg_firewall_ready:true,queue_state:'off',queues_enabled:false,awg_endpoint:'192.0.2.1',awg_split_ready:true,awg_routes:{notebook:{peer:'a'.repeat(64),route:'split',rules:[]}},qos:true,peers:[{name:'notebook',address:'172.27.86.2/32',profile:'priority'}],remote:true,tunnel:'down',telegram:true,vivpn:'absent'}};
+const sampleBackup='router-20261227T030200Z-0123456789abcdef.wrn';
+demoServices.backup={local:true,success:Date.now()/1000,policy:{daily:true,at:'03:00',changes:true,delay:15,before_vps:true,prune:true,days:7,weeks:4,months:3,updates:3,limit:256},usage:{count:6,bytes:21387286},ready:!model.fresh,cifs:true,clients:[],last:{name:sampleBackup,pairs:1,clients:0,verified:1,expected:1,created:Date.now()/1000}};
 mountWarren(document.getElementById('panel'),{
+    services:async()=>demoServices,
+    servicePlan:async()=>({token:'demo'}),
+    serviceRun:async payload=>{
+        const request=JSON.parse(payload);
+        if(request.backup){
+            const b=demoServices.backup,op=request.backup;
+            if(op==='link')return {link:'Учебная ссылка скрыта'};
+            if(op==='configure')b.ready=true;
+            if(op==='policy')b.policy=request.policy;
+            if(op==='client')b.clients.push({pair:request.pair,name:request.client,phase:'active',id:'example',port:request.port});
+            if(op==='revoke')b.clients.forEach(x=>{if(x.id===request.id)x.phase='revoked';});
+            b.job={id:'demo-backup',op,state:'done',files:op==='list'?[sampleBackup]:[]};
+            return {job:b.job.id};
+        }
+        if(request.action==='awg-route')demoServices.modules.awg_routes.notebook={peer:'a'.repeat(64),route:request.route,rules:request.rules||[]};
+        if(request.action==='qos')demoServices.modules.peers[0].profile=request.profile;
+        const m=demoServices.modules;
+        if(request.action==='awg-queues-on'||request.action==='awg-queues-off')m.queues_enabled=request.action==='awg-queues-on';
+        m.queue_state=m.queues_enabled?(m.peers.some(p=>p.profile.startsWith('limit_'))?'active':'idle'):'off';
+        if(request.action==='rotate')demoServices.pairs[0].plans.push({...demoServices.pairs[0].plans[0],current:false,state:'prepared',operation_id:'abc789def012',parent:request.id,sni:request.sni,port:request.port});
+        demoServices.task={job:'example',request,result:'done',started:Date.now()/1000};
+        return {job:'example'};
+    },
     preview:true,css:'panel.css',overview:async()=>({...model,editable:true}),
     expand:async()=>{model={...model,next:'install',free_kb:14332000};return {accepted:true};},
     install:async()=>{model={schema:1,fresh:true,setup:true,sequence:0,revision:0,lan:'192.0.2.1',prefix:'192.0.2.0/24'};return {accepted:true};},
     prepare:previewPlan,
-    entries:async(seq,id,start)=>id?{entries:sampleLists.get(id).slice(start,start+60),next:Math.min(sampleLists.get(id).length,start+60),total:sampleLists.get(id).length}:ipSets,
+    entries:async(seq,id,start,filter='',other='')=>{
+        if(id==='@dns')return {resolver_answer:true,resolver_fresh:model.testFreshDNS!==false};
+        if(!id)return ipSets;
+        const data=sampleLists.get(id).filter(v=>v.includes(filter.toLowerCase())&&(!other||sampleLists.get(other).includes(v)));
+        return {entries:data.slice(start,start+60),next:Math.min(data.length,start+60),total:data.length};
+    },
     commit:async()=>{
         model=pending.next;Object.assign(ipSets,pending.ips);sampleLists.clear();
         pending.lists.forEach((v,k)=>sampleLists.set(k,v));pending=null;
         return {saved:true};
     },
-    start:async()=>model={...demo,...model,editable:true,enabled:true,setup:false,aligned:true,priority_gate:model.priority_group?'enabled':'unused',engine_ready:true,cache_identity_valid:true,protection:'active',runtime_healthy:true,capture_present:true,guard_present:true,boot_protection_valid:true},
+    start:async()=>model={...demo,...model,dns_ready:true,group_gates:{...model.group_gates,...(model.groups?.find(g=>g.id==='general'&&g.failover)?{general:'enabled'}:{})},editable:true,enabled:true,setup:false,aligned:true,priority_gate:model.priority_group?'enabled':'unused',engine_ready:true,cache_identity_valid:true,protection:'active',runtime_healthy:true,capture_present:true,guard_present:true,boot_protection_valid:true},
     explain:async(domain,ip)=>{
         const name=domain.toLowerCase();
         const r=name==='blocked.test'?0:name==='direct.test'?1:/^(.*\.)?(openai\.com|chatgpt\.com|claude\.ai)$/.test(name)?2:

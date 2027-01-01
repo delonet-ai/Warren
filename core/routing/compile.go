@@ -102,7 +102,14 @@ func destination(r Rule) string {
 
 const PriorityGate = "warren-priority"
 
-func engineRule(r Rule, gate bool) string {
+func GateName(id, priority string) string {
+	if id == priority {
+		return PriorityGate
+	}
+	return "warren-group-" + id
+}
+
+func engineRule(r Rule, gate string) string {
 	src := make([]string, 0, len(r.SourceCIDRs))
 	for _, v := range r.SourceCIDRs {
 		src = append(src, "SRC-IP-CIDR,"+v)
@@ -114,8 +121,8 @@ func engineRule(r Rule, gate bool) string {
 		source = "OR,((" + strings.Join(src, "),(") + "))"
 	}
 	target := destination(r)
-	if gate && r.Phase == "priority" {
-		target = PriorityGate
+	if gate != "" && r.Action == "route" {
+		target = gate
 	}
 	var dest string
 	if r.ListRef != "" {
@@ -165,18 +172,22 @@ func CompileLabBootstrap(p Prepared, credentials map[string]Credential, lanIP, b
 
 // CompileSplit starts the priority selector on REJECT. Only the runtime
 // may open it after checking the separate group's egress.
-func CompileSplit(p Prepared, credentials map[string]Credential, lanIP, priority string) (Plan, map[string][]byte, error) {
-	if priority == "" {
+func CompileSplit(p Prepared, credentials map[string]Credential, lanIP, priority string, extra ...string) (Plan, map[string][]byte, error) {
+	if priority == "" && len(extra) == 0 {
 		return CompileLab(p, credentials, lanIP)
 	}
 	address, err := netip.ParseAddr(lanIP)
 	if err != nil || !address.Is4() || !address.IsGlobalUnicast() {
 		return Plan{}, nil, invalid("split DNS", "нужен LAN IPv4")
 	}
-	return compileEngine(p, credentials, nil, lanIP, true, "", priority)
+	return renderEngine(p, credentials, nil, lanIP, true, "", priority, true, extra...)
 }
 
 func compileEngine(p Prepared, credentials map[string]Credential, previous *Plan, dnsIP string, persistFakeIP bool, bootstrapGroup, priority string) (Plan, map[string][]byte, error) {
+	return renderEngine(p, credentials, previous, dnsIP, persistFakeIP, bootstrapGroup, priority, true)
+}
+
+func renderEngine(p Prepared, credentials map[string]Credential, previous *Plan, dnsIP string, persistFakeIP bool, bootstrapGroup, priority string, cachedNames bool, extra ...string) (Plan, map[string][]byte, error) {
 	if e := Validate(p.model); e != nil {
 		return Plan{}, nil, e
 	}
@@ -221,6 +232,11 @@ func compileEngine(p Prepared, credentials map[string]Credential, previous *Plan
 			}
 		}
 	}
+	// Different clients may apply different actions to the same domain.
+	// Keep the name on every path rather than publishing a global real-IP exception.
+	if len(p.model.Settings.Devices) > 0 {
+		filters = []string{}
+	}
 	slices.Sort(filters)
 	filters = slices.Compact(filters)
 	proxies := []any{}
@@ -238,11 +254,39 @@ func compileEngine(p Prepared, credentials map[string]Credential, previous *Plan
 		}
 		proxies = append(proxies, proxy)
 	}
+	var vpnID string
+	var vpn *ViVPNPolicy
+	follows := map[string]bool{}
 	groups := []any{}
 	for _, g := range p.model.Groups {
 		members := []string{}
+		// The supervisor chooses only verified endpoints. Native URLTest must
+		// never move a protected connection to an unverified path.
+		if geo := p.geo[g.ID]; geo != nil {
+			g.Members = geo.Candidates
+			g.Mode = "select"
+		}
 		for _, id := range g.Members {
 			members = append(members, endpointName(id))
+		}
+		switch g.Mode {
+		case "follow":
+			parent := groupName("general")
+			if slices.Contains(extra, "general") {
+				parent = GateName("general", priority)
+			}
+			if priority == "general" || priority == g.ID || slices.Contains(extra, g.ID) {
+				return Plan{}, nil, invalid("follow", "неверная привязка общего пула")
+			}
+			members = []string{parent}
+			follows[g.ID] = true
+		case "vivpn":
+			if !slices.Contains(extra, g.ID) || priority == g.ID {
+				return Plan{}, nil, invalid("vivpn", "нужна защита группы")
+			}
+			vpnID, vpn = g.ID, g.ViVPN
+			proxies = append(proxies, object("name", vpnProxy, "type", "direct", "interface-name", "vivpn0", "ip-version", "ipv4"))
+			members = []string{vpnProxy}
 		}
 		typ := "select"
 		if g.Mode == "urltest" {
@@ -257,22 +301,97 @@ func compileEngine(p Prepared, credentials map[string]Credential, previous *Plan
 		}
 		groups = append(groups, item)
 	}
+	protected := map[string]string{}
+	ids := extra
 	if priority != "" {
-		if !slices.ContainsFunc(p.model.Groups, func(g Group) bool { return g.ID == priority }) {
-			return Plan{}, nil, invalid("priority", "группа отсутствует")
-		}
-		groups = append(groups, object("name", PriorityGate, "type", "select", "proxies", []string{"REJECT", groupName(priority)}))
+		ids = append([]string{priority}, extra...)
 	}
-	rules := []string{}
+	for _, id := range ids {
+		if protected[id] != "" || !slices.ContainsFunc(p.model.Groups, func(g Group) bool { return g.ID == id }) {
+			return Plan{}, nil, invalid("priority", "группа отсутствует или повторяется")
+		}
+		protected[id] = GateName(id, priority)
+		groups = append(groups, object("name", protected[id], "type", "select", "proxies", []string{"REJECT", groupName(id)}))
+	}
+	for id := range follows {
+		protected[id] = groupName(id)
+	}
+	dnsPolicy := map[string]any{}
+	var privateNames []string
+	rules, deviceErr := deviceEngineRules(p.model, protected)
+	if deviceErr != nil {
+		return Plan{}, nil, deviceErr
+	}
 	for _, r := range p.model.Rules {
-		if priority != "" && r.Phase == "priority" && r.GroupRef != priority {
+		policy := p.geo[r.GroupRef]
+		managedMain := policy != nil && policy.Main
+		if managedMain && (protected[r.GroupRef] == "" || (r.Phase != "normal" && r.Phase != "device" && r.Phase != "override")) {
+			return Plan{}, nil, invalid("failover", "нет защиты общего пула")
+		}
+		if len(protected) > 0 && r.Phase != "override" && (r.Phase == "priority" || managedMain) != (protected[r.GroupRef] != "") {
 			return Plan{}, nil, invalid("priority", "правило указывает другую группу")
 		}
-		rules = append(rules, engineRule(r, priority != ""))
+		if vpn != nil && r.GroupRef == vpnID {
+			list := p.snapshots[r.ListRef]
+			if len(r.SourceCIDRs) != 0 || r.ListRef == "" || list.Kind == "domain-regex" {
+				return Plan{}, nil, invalid("vivpn", "нужен список доменов или корпоративных IPv4 без иных ограничений источника")
+			}
+			if list.Kind == "ipv4-cidr" {
+				for _, addr := range list.Entries {
+					cidr, e := netip.ParsePrefix(addr)
+					if e != nil || !privateDNS(cidr.Addr().String()) || cidr.Bits() < 16 {
+						return Plan{}, nil, invalid("vivpn", "нужна сеть Cisco 10.x с маской от /16")
+					}
+				}
+			} else {
+				if vpn.OverrideDirect && r.Phase == "priority" && list.Kind == "domain-exact" {
+					privateNames = append(privateNames, "RULE-SET,"+listName(r.ListRef)+",fake-ip")
+				}
+				dnsPolicy["rule-set:"+listName(r.ListRef)] = []string{"udp://" + vpn.DNS + ":53#" + protected[vpnID]}
+			}
+			deny := r
+			deny.Action = "block"
+			for _, ip := range vpn.Clients {
+				r.SourceCIDRs = append(r.SourceCIDRs, ip+"/32")
+			}
+			rules = append(rules, engineRule(r, protected[vpnID]), engineRule(deny, ""))
+			continue
+		}
+		rules = append(rules, engineRule(r, protected[r.GroupRef]))
 	}
 	rules = append(rules, "MATCH,DIRECT")
 	cfg := object("mode", "rule", "log-level", "warning", "ipv6", false, "allow-lan", false, "bind-address", "127.0.0.1", "find-process-mode", "off", "tproxy-port", 1536, "external-controller-unix", "run/controller.sock", "profile", object("store-selected", false, "store-fake-ip", persistFakeIP), "sniffer", object("enable", false), "geo-auto-update", false,
 		"dns", object("enable", true, "listen", netip.AddrPortFrom(netip.MustParseAddr(dnsIP), 1053).String(), "ipv6", false, "enhanced-mode", "fake-ip", "fake-ip-range", "198.18.0.1/16", "fake-ip-filter", filters, "default-nameserver", p.model.Settings.DNS.Bootstrap, "proxy-server-nameserver", p.model.Settings.DNS.Bootstrap, "nameserver", p.model.Settings.DNS.Nameservers), "proxies", proxies, "proxy-groups", groups, "rule-providers", providers, "rules", rules)
+	if len(dnsPolicy) > 0 {
+		cfg["dns"].(map[string]any)["nameserver-policy"] = dnsPolicy
+	}
+	if len(privateNames) > 0 && len(filters) > 0 {
+		// A real IP from the parent exclusion would lose the original hostname
+		// before TPROXY. Mirror the same narrow precedence in the DNS filter.
+		dns := cfg["dns"].(map[string]any)
+		for _, l := range p.model.Lists {
+			if excluded[l.ID] && (l.Kind == "domain-suffix" || l.Kind == "domain-exact") {
+				privateNames = append(privateNames, "RULE-SET,"+listName(l.ID)+",real-ip")
+			}
+		}
+		dns["fake-ip-filter-mode"] = "rule"
+		dns["fake-ip-filter"] = append(privateNames, "MATCH,fake-ip")
+	}
+	// A device rule also captures connections to real addresses cached before
+	// activation. Only use a visible name for this flow, never as an IP grant.
+	if cachedNames && (len(p.model.Settings.Devices) > 0 || len(filters) != 0 && slices.ContainsFunc(p.model.Rules, func(r Rule) bool { return r.Phase == "device" })) {
+		skip := []string{"198.18.0.0/16"}
+		for _, l := range p.model.Lists {
+			if l.Kind == "ipv4-cidr" {
+				skip = append(skip, "rule-set:"+listName(l.ID))
+			}
+		}
+		cfg["sniffer"] = object("enable", true, "parse-pure-ip", true,
+			"force-dns-mapping", false, "override-destination", false,
+			"skip-dst-address", skip, "sniff", object(
+				"TLS", object("ports", []string{"443"}),
+				"QUIC", object("ports", []string{"443"})))
+	}
 	if bootstrapGroup != "" {
 		cfg["listeners"] = []any{object("name", "w2-bootstrap", "type", "http", "listen", "127.0.0.1", "port", 1537, "proxy", groupName(bootstrapGroup))}
 	}
@@ -394,13 +513,59 @@ func yamlBytes(v any) []byte {
 
 // ProbeListeners renders the runtime-only checks. Routing through the underlying
 // group lets us validate it without opening the selector to clients.
-func ProbeListeners(general, priority string) []byte {
+const FirstCustomProbe = 1539
+
+func ProbeListeners(general, priority string, extra ...string) []byte {
+	return ManagedListeners(general, priority, nil, extra...)
+}
+func ManagedListeners(general, priority string, settings []GroupSettings, extra ...string) []byte {
+	return runtimeListeners(false, general, priority, settings, extra...)
+}
+func AWGListeners(general, priority string, settings []GroupSettings, extra ...string) []byte {
+	return runtimeListeners(true, general, priority, settings, extra...)
+}
+func runtimeListeners(awg bool, general, priority string, settings []GroupSettings, extra ...string) []byte {
 	listener := func(name, group string, port int) any {
 		return object("name", name, "type", "http", "listen", "127.0.0.1", "port", port, "proxy", groupName(group))
 	}
 	listeners := []any{listener("w3-check", general, 1537)}
 	if priority != "" {
 		listeners = append(listeners, listener("priority-check", priority, 1538))
+	}
+	for i, id := range extra {
+		if slices.ContainsFunc(settings, func(g GroupSettings) bool { return g.ID == id && g.ViVPN != nil }) {
+			continue
+		}
+		listeners = append(listeners, listener("check-"+id, id, FirstCustomProbe+i))
+	}
+	ports := GeoPorts(settings)
+	controls := map[string]bool{}
+	for _, v := range settings {
+		if v.Geo != nil && v.Geo.Strategy != "" {
+			for _, id := range v.Geo.Candidates {
+				controls[id] = true
+			}
+		}
+	}
+	var ids []string
+	for id := range ports {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	for _, id := range ids {
+		if controls[id] {
+			listeners = append(listeners, object("name", "control-"+id, "type", "tunnel", "listen", "127.0.0.1", "port", ControlPort(ports[id]), "network", []string{"tcp"}, "target", "8.8.8.8:443", "proxy", endpointName(id)))
+		}
+		for i, network := range []string{"tcp", "udp"} {
+			target := "1.1.1.1:443"
+			if i == 1 {
+				target = "1.1.1.1:53"
+			}
+			listeners = append(listeners, object("name", "geo-"+network+"-"+id, "type", "tunnel", "listen", "127.0.0.1", "port", ports[id]+i, "network", []string{network}, "target", target, "proxy", endpointName(id)))
+		}
+	}
+	if awg {
+		listeners = append(listeners, awgListeners()...)
 	}
 	return yamlBytes(object("listeners", listeners))
 }

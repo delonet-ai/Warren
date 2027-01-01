@@ -139,6 +139,13 @@ func TestHomeIsolation(t *testing.T) {
 func TestPriorityReadback(t *testing.T) {
 	var active, ignore atomic.Bool
 	ctrl := versionServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/connections" && r.Method == "GET" {
+			if active.Load() {
+				t.Error("read sessions before closing gate")
+			}
+			fmt.Fprint(w, `{"connections":null}`)
+			return
+		}
 		if r.URL.Path != priorityAPI {
 			http.NotFound(w, r)
 			return
@@ -177,6 +184,25 @@ func TestPriorityReadback(t *testing.T) {
 	}
 }
 
+func TestPriorityProbeCadence(t *testing.T) {
+	var loop supervisorState
+	now := time.Unix(123, 0)
+	for _, tc := range []struct {
+		allowed bool
+		seconds time.Duration
+	}{{false, 2}, {false, 4}, {false, 8}, {false, 10}, {false, 10}, {true, 20}, {false, 2}} {
+		loop.schedulePriority(now, tc.allowed)
+		if got := loop.nextPriority.Sub(now); got != tc.seconds*time.Second {
+			t.Fatalf("next probe in %s, want %ds", got, tc.seconds)
+		}
+		now = loop.nextPriority
+	}
+	loop.invalidatePriority()
+	if !loop.nextPriority.IsZero() || loop.priorityRetry != 0 || loop.discardPriority {
+		t.Fatal("old retry schedule carried across recovery")
+	}
+}
+
 func TestPrioritySupervisorRejectsStaleChecks(t *testing.T) {
 	store, p, runner, g := bootFixture(t)
 	p.binding.PriorityGroup = "aitools"
@@ -192,15 +218,26 @@ func TestPrioritySupervisorRejectsStaleChecks(t *testing.T) {
 	} {
 		ch := make(chan priorityResult, 1)
 		ch <- probe
-		loop := supervisorState{priority: ch}
+		loop := supervisorState{gateLoop: gateLoop{priority: ch}}
 		if err = p.supervisePriority(store, &loop, snap.Record, obs, time.Now()); err != nil || loop.priority != nil || !loop.nextPriority.IsZero() || !runner.capture {
 			t.Fatal("stale result", err)
 		}
 	}
+	// A short outage may preserve the PID, generation and sequence.
+	old := make(chan priorityResult, 1)
+	loop := supervisorState{gateLoop: gateLoop{priority: old}}
+	loop.invalidatePriority()
+	if err = p.supervisePriority(store, &loop, snap.Record, obs, time.Now()); err != nil || loop.priority != old {
+		t.Fatal("overlapping probes during recovery", err)
+	}
+	old <- priorityResult{g.ID, obs.PID, snap.Record.Sequence, true}
+	if err = p.supervisePriority(store, &loop, snap.Record, obs, time.Now()); err != nil || loop.priority != nil || loop.discardPriority || !runner.capture {
+		t.Fatal("accepted pre-outage result", err)
+	}
 	// Valid result but a missing controller must leave capture held.
 	ch := make(chan priorityResult, 1)
 	ch <- priorityResult{g.ID, 12345, snap.Record.Sequence, false}
-	if err = p.supervisePriority(store, &supervisorState{priority: ch}, snap.Record, obs, time.Now()); err == nil || runner.capture || !runner.table {
+	if err = p.supervisePriority(store, &supervisorState{gateLoop: gateLoop{priority: ch}}, snap.Record, obs, time.Now()); err == nil || runner.capture || !runner.table {
 		t.Fatal("unconfirmed controller did not hold", err)
 	}
 }
@@ -241,4 +278,48 @@ func TestPrivateProfileMatrix(t *testing.T) {
 	m.Expected = s.plan.CandidateHash
 	m.Cases = nil
 	check(false)
+}
+
+func TestPriorityRevokeReadback(t *testing.T) {
+	const id = "b4b756a8-d83c-4912-8e63-60f93271cf17"
+	const live = `{"connections":[{"id":"` + id + `","chains":["ep-ai","grp-aitools","warren-priority"]}]}`
+	for _, tc := range []struct {
+		name, initial, after string
+		status               int
+		wantDeletes          int32
+		wantErr              bool
+	}{
+		{"stale tracker", live, live, 204, 1, true},
+		{"refused", live, "", 500, 1, true},
+		{"missing list", `{}`, "", 0, 0, true},
+		{"unknown chain", `{"connections":[{}]}`, "", 0, 0, true},
+		{"invalid ID", strings.Replace(live, id, "../", 1), "", 0, 0, true},
+		{"invalid readback", live, `{}`, 204, 1, true},
+		{"large snapshot", strings.Replace(live, `"id"`, `"metadata":"`+strings.Repeat("a", 70000)+`","id"`, 1), `{"connections":[]}`, 204, 1, false},
+		{"lookalike and probe", `{"connections":[{"chains":["grp-aitools"]},{"chains":["warren-priority-copy"]}]}`, "", 0, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var deletes atomic.Int32
+			ctrl := versionServer(t, func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == "GET" && r.URL.Path == "/connections":
+					if deletes.Load() == 0 {
+						fmt.Fprint(w, tc.initial)
+					} else {
+						fmt.Fprint(w, tc.after)
+					}
+				case r.Method == "DELETE" && r.URL.Path == "/connections/"+id && tc.status != 0:
+					deletes.Add(1)
+					w.WriteHeader(tc.status)
+				default:
+					t.Error("unexpected controller operation")
+					http.NotFound(w, r)
+				}
+			})
+			err := revokePriority(filepath.Join(ctrl.home, "engine"))
+			if (err != nil) != tc.wantErr || deletes.Load() != tc.wantDeletes {
+				t.Fatalf("err=%v deletes=%d", err, deletes.Load())
+			}
+		})
+	}
 }

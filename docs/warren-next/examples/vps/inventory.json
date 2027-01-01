@@ -1,0 +1,82 @@
+{
+  "schema_version": 1,
+  "revision": 1,
+  "nodes": [
+    {
+      "node_id": "node-north",
+      "address": "192.0.2.10",
+      "host_key": "SHA256:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+      "observed_key": "SHA256:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+      "revision": 1,
+      "adapter_revision": 1,
+      "managed": true,
+      "reverse": true,
+      "on_demand": false
+    },
+    {
+      "node_id": "node-west",
+      "address": "198.51.100.20",
+      "host_key": "SHA256:AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+      "observed_key": "SHA256:AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+      "revision": 1,
+      "adapter_revision": 1,
+      "managed": true,
+      "reverse": true,
+      "on_demand": false
+    }
+  ],
+  "exits": [
+    {
+      "exit_id": "exit-west",
+      "exit_node_id": "node-west"
+    }
+  ],
+  "paths": [
+    {
+      "path_id": "p-b",
+      "revision": 3,
+      "kind": "hop",
+      "entry_node_id": "node-north",
+      "exit_id": "exit-west"
+    },
+    {
+      "path_id": "p-c",
+      "revision": 2,
+      "kind": "reverse",
+      "entry_node_id": "node-north",
+      "exit_id": "exit-west"
+    }
+  ],
+  "bindings": [
+    {
+      "binding_id": "general-b",
+      "role": "general",
+      "path_id": "p-b",
+      "path_revision": 3,
+      "endpoint_id": "ep-general-b",
+      "exit_id": "exit-west",
+      "credential_revision": 1
+    },
+    {
+      "binding_id": "general-c",
+      "role": "general",
+      "path_id": "p-c",
+      "path_revision": 2,
+      "endpoint_id": "ep-general-c",
+      "exit_id": "exit-west",
+      "credential_revision": 1
+    }
+  ],
+  "reserves": [
+    {
+      "group_id": "general",
+      "primary": "general-b",
+      "backup": "general-c",
+      "preparation": "hot"
+    }
+  ],
+  "resources": [],
+  "unmanaged_endpoints": [
+    "exit-ai"
+  ]
+}

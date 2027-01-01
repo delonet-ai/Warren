@@ -658,6 +658,29 @@ remote_agent_config_is_data() {
 }
 assert_success "Remote Admin agent config values are data, not shell" remote_agent_config_is_data
 
+remote_agent_start_test() (
+  ra_dir="$TEST_TMP/ra-start"
+  mkdir -p "$ra_dir/bin"
+  export WARREN_REMOTE_ADMIN_CONFIG="$ra_dir/agent.conf" WARREN_REMOTE_ADMIN_RUNTIME_DIR="$ra_dir/run"
+  export WARREN_REMOTE_ADMIN_LOG_FILE="$ra_dir/log" RA_ARGS="$ra_dir/args"
+  agent="$PROJECT_DIR/payload/warren-remote-agent"
+  printf '%s\n' 'REMOTE_ADMIN_ROUTER_ID=r1' 'REMOTE_ADMIN_ENDPOINTS=server.example.org:3322,spare.example.org' \
+    "REMOTE_ADMIN_ROUTER_KEY_PATH=$ra_dir/key with spaces" > "$WARREN_REMOTE_ADMIN_CONFIG"
+  printf '%s\n' '#!/bin/sh' 'printf "%s\n" "$@" > "$RA_ARGS"' 'exec sleep 15' > "$ra_dir/bin/ssh"
+  chmod +x "$ra_dir/bin/ssh"
+  cp "$ra_dir/bin/ssh" "$ra_dir/bin/autossh"
+  PATH="$ra_dir/bin:$PATH"
+  trap 'sh "$agent" stop' EXIT
+  if sh "$agent" start 8081 8081 || sh "$agent" start 70000 8081; then return 1; fi
+  sh "$agent" start 2222 8888 &&
+    grep -Fxq "$ra_dir/key with spaces" "$RA_ARGS" &&
+    grep -Fxq '3322' "$RA_ARGS" &&
+    grep -Fxq '127.0.0.1:2222:127.0.0.1:22' "$RA_ARGS" &&
+    grep -Fxq '127.0.0.1:8888:127.0.0.1:80' "$RA_ARGS" &&
+    grep -Fxq 'root@server.example.org' "$RA_ARGS"
+)
+assert_success "Remote Admin start uses configured endpoint and distinct loopback ports" remote_agent_start_test
+
 # Podkop Watchdog generated service and bounded recovery state machine.
 WARREN_WATCHDOG_BIN="$TEST_TMP/warren-watchdog"
 WARREN_WATCHDOG_INIT="$TEST_TMP/warren-watchdog.init"

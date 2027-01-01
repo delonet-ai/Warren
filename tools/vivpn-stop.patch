@@ -1,0 +1,249 @@
+--- a/cmd/vivpn-cisco-ui/main.go
++++ b/cmd/vivpn-cisco-ui/main.go
+@@ -50,7 +50,13 @@
+ 	cancel context.CancelFunc
+ }
+ 
++type observation struct {
++	done  chan struct{}
++	reply response
++}
++
+ type service struct {
++	reading   *observation
+ 	ctx       context.Context
+ 	container lxc.Controller
+ 	adapter   cisco.Adapter
+@@ -73,10 +79,32 @@
+ 		s.mu.Unlock()
+ 		return r
+ 	}
++	// Only concurrent readers share a CLI call. Never cache an old
++	// observation between requests or through a change of session.
++	if obs := s.reading; obs != nil {
++		s.mu.Unlock()
++		<-obs.done
++		return obs.reply
++	}
++	obs := &observation{done: make(chan struct{})}
++	s.reading = obs
+ 	result := s.result
+ 	s.mu.Unlock()
+-
+-	ctx, cancel := context.WithTimeout(s.ctx, 5*time.Second)
++	reply := s.readStatus(result)
++	s.mu.Lock()
++	if s.reading == obs {
++		s.reading = nil
++		obs.reply = reply
++	} else {
++		obs.reply = response{State: "unknown"}
++	}
++	close(obs.done)
++	s.mu.Unlock()
++	return obs.reply
++}
++
++func (s *service) readStatus(result string) response {
++	ctx, cancel := context.WithTimeout(s.ctx, 8*time.Second)
+ 	defer cancel()
+ 	state, err := s.container.State(ctx)
+ 	if err != nil {
+@@ -139,6 +167,7 @@
+ 		a.code <- []byte(code)
+ 		deadline = time.Now().Add(35 * time.Second)
+ 	}
++	s.reading = nil
+ 	s.active = a
+ 	s.result = ""
+ 	go s.connect(ctx, a, []byte(username), []byte(password), deadline)
+@@ -160,6 +189,36 @@
+ 	a.phase = "verifying"
+ 	a.code <- []byte(value)
+ 	return response{State: a.phase, Attempt: a.id}
++}
++
++// An externally configured LXC eth0 may be UP with only link-local IPv6.
++// Wait for real IPv4 connectivity before handing credentials to Cisco.
++func (s *service) uplink(parent context.Context) bool {
++	ctx, cancel := context.WithTimeout(parent, 40*time.Second)
++	defer cancel()
++	inside := func(cmd ...string) bool {
++		args := []string{"-P", s.container.ConfigDir, "-n", s.container.Name, "--clear-env", "--"}
++		b, err := exec.CommandContext(ctx, s.adapter.Attach, append(args, cmd...)...).Output()
++		return err == nil && len(b) > 0
++	}
++	activate := time.Now().Add(8 * time.Second)
++	requested := false
++	for ctx.Err() == nil {
++		if inside("/usr/bin/ip", "-4", "route", "show", "default", "dev", "eth0") {
++			if inside("/usr/bin/getent", "ahostsv4", s.adapter.Gateway) {
++				return true
++			}
++		} else if !requested && time.Now().After(activate) && inside("/usr/bin/nmcli", "-g", "connection.id", "connection", "show", "warren-uplink") {
++			requested = true
++			inside("/usr/bin/nmcli", "-w", "18", "connection", "up", "warren-uplink", "ifname", "eth0")
++		}
++		select {
++		case <-ctx.Done():
++			return false
++		case <-time.After(time.Second):
++		}
++	}
++	return false
+ }
+ 
+ func (s *service) connect(ctx context.Context, a *attempt, username, password []byte, codeDeadline time.Time) {
+@@ -183,9 +242,13 @@
+ 		result = "container_failed"
+ 		return
+ 	}
++	if s.pilot != nil && !s.uplink(ctx) {
++		result = "container_failed"
++		return
++	}
+ 	adapter := s.adapter
+ 	for {
+-		probe, cancel := context.WithTimeout(ctx, 5*time.Second)
++		probe, cancel := context.WithTimeout(ctx, 8*time.Second)
+ 		adapter.Context = probe
+ 		_, err := adapter.State()
+ 		cancel()
+@@ -247,12 +310,35 @@
+ 	return autologin.Run(l.Context, l.Adapter, l.dialog)
+ }
+ 
++func pilotStopped(ctx context.Context, state string) bool {
++	for _, path := range []string{"/var/run/warren-vivpn-net", "/sys/class/net/vivpn0"} {
++		if _, err := os.Lstat(path); !os.IsNotExist(err) {
++			return false
++		}
++	}
++	checks := [][]string{
++		{"/sbin/ip", "-4", "rule", "show"},
++		{"/usr/sbin/nft", "list", "tables"},
++	}
++	if state == "running" {
++		checks = append(checks, []string{"/usr/bin/lxc-attach", "-P", "/etc/warren/vivpn/lxc", "-n", "cisco", "--clear-env", "--", "/usr/sbin/nft", "list", "tables"})
++	}
++	for _, args := range checks {
++		out, err := exec.CommandContext(ctx, args[0], args[1:]...).Output()
++		if err != nil || strings.Contains(string(out), "lookup 2167") || strings.Contains(string(out), "vivpn_cisco_pilot") || strings.Contains(string(out), "warren_vivpn") {
++			return false
++		}
++	}
++	return true
++}
++
+ func (s *service) stop() response {
+ 	s.mu.Lock()
+ 	if s.stopping {
+ 		s.mu.Unlock()
+ 		return response{State: "disconnecting"}
+ 	}
++	s.reading = nil
+ 	s.stopping = true
+ 	a := s.active
+ 	if a != nil {
+@@ -263,19 +349,44 @@
+ 		if a != nil {
+ 			<-a.done
+ 		}
+-		ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
++		result := "stop_failed"
++		pilotOK := true
++		if s.pilot != nil {
++			ctx, cancel := context.WithTimeout(s.ctx, 20*time.Second)
++			pilotOK = s.pilot(ctx, "stop") == nil
++			cancel()
++		}
++		// A stop request is asynchronous. Send disconnect once, then
++		// observe the container and the pilot until both have settled.
++		ctx, cancel := context.WithTimeout(s.ctx, 35*time.Second)
+ 		defer cancel()
+-		result := "stop_failed"
+-		pilotOK := s.pilot == nil || s.pilot(ctx, "stop") == nil
+-		state, err := s.container.State(ctx)
+-		if pilotOK && err == nil && state == "stopped" {
+-			result = "stopped"
+-		} else if err == nil {
+-			adapter := s.adapter
+-			adapter.Context = ctx
+-			_ = adapter.Disconnect()
+-			if state, err := adapter.State(); pilotOK && err == nil && state == authonce.Disconnected {
++		sent := false
++		for ctx.Err() == nil {
++			state, err := s.container.State(ctx)
++			down := err == nil && state == "stopped"
++			if err == nil && state == "running" {
++				adapter := s.adapter
++				if !sent {
++					sent = true
++					disconnect, done := context.WithTimeout(ctx, 12*time.Second)
++					adapter.Context = disconnect
++					_ = adapter.Disconnect()
++					done()
++				}
++				adapter.Context = ctx
++				status, e := adapter.State()
++				down = e == nil && status == authonce.Disconnected
++			}
++			if down && pilotOK && (s.pilot == nil || pilotStopped(ctx, state)) {
+ 				result = "stopped"
++				break
++			}
++			if down && !pilotOK {
++				break
++			}
++			select {
++			case <-ctx.Done():
++			case <-time.After(500 * time.Millisecond):
+ 			}
+ 		}
+ 		s.mu.Lock()
+@@ -287,7 +398,7 @@
+ 
+ func serveConn(s *service, c net.Conn) {
+ 	defer c.Close()
+-	_ = c.SetDeadline(time.Now().Add(8 * time.Second))
++	_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+ 	var req request
+ 	decoder := json.NewDecoder(io.LimitReader(c, 8192))
+ 	decoder.DisallowUnknownFields()
+--- a/cmd/vivpn-cisco-ui/main_test.go
++++ b/cmd/vivpn-cisco-ui/main_test.go
+@@ -20,6 +20,7 @@
+ func (runningLXC) Run(context.Context, string, ...string) (string, error) { return "RUNNING", nil }
+ 
+ type scriptedCisco struct {
++	settling  atomic.Bool
+ 	connected atomic.Bool
+ 	attempts  atomic.Int32
+ }
+@@ -27,6 +28,9 @@
+ func (s *scriptedCisco) Run(ctx context.Context, _ string, args []string, in io.Reader, out io.Writer) error {
+ 	switch args[len(args)-1] {
+ 	case "state":
++		if s.settling.Swap(false) {
++			return errors.New("disconnect pending")
++		}
+ 		state := "Disconnected"
+ 		if s.connected.Load() {
+ 			state = "Connected"
+@@ -34,6 +38,7 @@
+ 		_, err := io.WriteString(out, ">> state: "+state+"\n")
+ 		return err
+ 	case "disconnect":
++		s.settling.Store(true)
+ 		s.connected.Store(false)
+ 		return nil
+ 	case "vpn.example.test/external":
+@@ -124,5 +129,7 @@
+ 		t.Fatal("ожидалась ровно одна попытка Cisco")
+ 	}
+ 	s.handle(request{Action: "stop"})
+-	waitFor("disconnected")
++	if r := waitFor("disconnected"); r.Result != "stopped" {
++		t.Fatal("missing confirmation of disconnect")
++	}
+ }

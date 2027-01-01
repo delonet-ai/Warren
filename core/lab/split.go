@@ -15,6 +15,8 @@ import (
 // Split is the first clean-install profile. Only the summary leaves the CLI.
 // The rendered files contain credentials and stay private.
 type Split struct {
+	settings []routing.GroupSettings
+	channels map[string]string // endpoint ID -> first ID on the same resolved channel
 	binding  Binding
 	files    map[string][]byte
 	plan     routing.Plan
@@ -38,13 +40,38 @@ func (s *Split) Summary() map[string]any {
 	groups := []any{}
 	for _, g := range s.plan.Model.Groups {
 		item := map[string]any{"id": g.ID, "mode": g.Mode, "members": g.Members}
-		if g.Mode == "urltest" && g.Interval != nil && g.Timeout != nil {
+		if g.ViVPN != nil && len(s.binding.Sources) == 1 {
+			item["client_allowed"] = slices.Contains(g.ViVPN.Clients, strings.TrimSuffix(s.binding.Sources[0], "/32"))
+		}
+		for _, v := range s.settings {
+			if v.ID == g.ID {
+				item["name"] = v.Name
+				if v.Geo != nil {
+					if len(v.Geo.GeoFilterConfig.Countries) > 0 {
+						item["geo"] = v.Geo.GeoFilterConfig
+					}
+					if v.Geo.Strategy != "" {
+						item["failover"] = v.Geo.Strategy
+						if pp := v.Geo.PathPolicy; pp != nil {
+							item["auto_return"] = pp.AutoReturn
+							methods := map[string]string{}
+							for _, path := range pp.Paths {
+								methods[path.Endpoint] = path.Kind
+							}
+							item["path_kinds"] = methods
+						}
+					}
+				}
+				item["custom"] = v.ID != s.binding.ProbeGroup && v.ID != s.binding.PriorityGroup
+			}
+		}
+		if g.Mode == "urltest" && item["failover"] == nil && g.Interval != nil && g.Timeout != nil {
 			item["interval_seconds"], item["timeout_ms"] = *g.Interval, *g.Timeout
 		}
 		groups = append(groups, item)
 	}
 	return map[string]any{
-		"exits": ids, "via": via, "groups": groups, "priority_group": s.binding.PriorityGroup,
+		"catalog": routing.Catalog(s.plan.Model), "exits": ids, "via": via, "groups": groups, "priority_group": s.binding.PriorityGroup,
 		"candidate_hash": s.plan.CandidateHash, "probe_group": s.binding.ProbeGroup,
 		"managed_sources": s.binding.Sources, "interfaces": s.binding.Interfaces,
 		"rules": s.plan.Model.Rules, "final_action": s.plan.Model.Settings.FinalAction,
@@ -54,7 +81,8 @@ func (s *Split) Summary() map[string]any {
 	}
 }
 
-func LoadSplit(dir string) (*Split, error) {
+func LoadSplit(dir string) (*Split, error) { return loadSplit(dir, nil) }
+func loadSplit(dir string, settings []routing.GroupSettings) (*Split, error) {
 	for _, part := range []string{"", "credentials", "lists"} {
 		if err := privateDir(filepath.Join(dir, part)); err != nil {
 			return nil, err
@@ -91,10 +119,15 @@ func LoadSplit(dir string) (*Split, error) {
 	}
 	lan := netip.MustParsePrefix(b.LANPrefix)
 	source := netip.MustParsePrefix(b.Sources[0])
-	if source.Bits() != 32 || !lan.Contains(source.Addr()) || source.Addr().String() == b.LANIP || !source.Addr().IsGlobalUnicast() {
-		return nil, failure(2, "нужен адрес одного LAN-клиента /32")
+	if !b.wholeLAN() && (source.Bits() != 32 || !lan.Contains(source.Addr()) || source.Addr().String() == b.LANIP || !source.Addr().IsGlobalUnicast()) {
+		return nil, failure(2, "нужен LAN-клиент /32 или точная подсеть br-lan")
 	}
-	if err = validateSplitGroups(m, b); err != nil {
+	if settings == nil {
+		err = validateSplitGroups(m, b)
+	} else {
+		err = validateManagedScope(m, b)
+	}
+	if err != nil {
 		return nil, err
 	}
 	for _, ep := range m.Endpoints {
@@ -115,25 +148,21 @@ func LoadSplit(dir string) (*Split, error) {
 		return nil, err
 	}
 	// Credential references can be aliases. Resolve them before comparing channels.
-	identities := map[string]string{}
-	roles := map[string]string{}
-	for _, g := range m.Groups {
-		for _, id := range g.Members {
-			roles[id] = g.ID
+	channels, err := resolvedChannels(m, creds)
+	if err != nil {
+		return nil, err
+	}
+	if settings != nil {
+		policy, e := catalogPolicy(b, settings, channels)
+		if e != nil {
+			return nil, e
+		}
+		if err = policy.Validate(m); err != nil {
+			return nil, err
 		}
 	}
-	for _, ep := range m.Endpoints {
-		role := roles[ep.ID]
-		if ep.TransitOnly {
-			role = "@transit"
-		}
-		identity := netip.AddrPortFrom(netip.MustParseAddr(ep.Server), uint16(ep.Port)).String() + "/" + creds[ep.CredentialRef].UUID
-		if old := identities[identity]; old != "" && old != role {
-			return nil, failure(2, "один канал используется в разных ролях")
-		}
-		identities[identity] = role
-	}
-	plan, files, err := routing.CompileSplit(p, creds, b.LANIP, b.PriorityGroup)
+	p = p.WithGroupSettings(settings)
+	plan, files, err := routing.CompileSplit(p, creds, b.LANIP, b.PriorityGroup, customIDs(b, settings)...)
 	if err != nil {
 		return nil, err
 	}
@@ -142,10 +171,37 @@ func LoadSplit(dir string) (*Split, error) {
 			return nil, failure(2, "пустой список в базовом сплите. Для удаления исключите правило и список из профиля")
 		}
 	}
-	return &Split{binding: b, files: files, plan: plan, prepared: p}, nil
+	return &Split{binding: b, files: files, plan: plan, prepared: p, channels: channels, settings: settings}, nil
+}
+func resolvedChannels(m routing.Model, creds map[string]routing.Credential) (map[string]string, error) {
+	identities := map[string]string{}
+	channels := map[string]string{}
+	roles := map[string]string{}
+	for _, g := range m.Groups {
+		for _, id := range g.Members {
+			roles[id] = g.ID
+		}
+	}
+	for _, ep := range m.Endpoints {
+		if ep.TransitOnly {
+			roles[ep.ID] = "@transit"
+		}
+		identity := netip.AddrPortFrom(netip.MustParseAddr(ep.Server), uint16(ep.Port)).String() + "/" + creds[ep.CredentialRef].UUID
+		if old := identities[identity]; old != "" && roles[old] != roles[ep.ID] && (roles[old] == "@transit" || roles[ep.ID] == "@transit" || roles[old] != "" && roles[ep.ID] != "") {
+			return nil, failure(2, "один канал используется в разных ролях")
+		}
+		if identities[identity] == "" {
+			identities[identity] = ep.ID
+		}
+		channels[ep.ID] = identities[identity]
+	}
+	return channels, nil
 }
 
 func (s *Split) stage(store *state.Store, engine string, rev uint64) (state.Generation, error) {
+	return s.stageWithCheckpoint(store, engine, rev, nil)
+}
+func (s *Split) stageWithCheckpoint(store *state.Store, engine string, rev uint64, checkpoint func(string) error) (state.Generation, error) {
 	tmp, err := os.MkdirTemp("", "warren-split-")
 	if err != nil {
 		return state.Generation{}, err
@@ -155,7 +211,7 @@ func (s *Split) stage(store *state.Store, engine string, rev uint64) (state.Gene
 	if err = routing.WriteBundle(bundle, s.files); err != nil {
 		return state.Generation{}, err
 	}
-	return store.Stage(state.Input{ExitPolicy: s.policy, ExpectedSequence: s.sequence, Bundle: bundle, Engine: engine, EngineSHA256: PatchedEngineSHA256, EngineBuild: PatchedEngineVersion, ExpectedRevision: rev})
+	return store.Stage(state.Input{BeforePublish: checkpoint, ExitPolicy: s.policy, ExpectedSequence: s.sequence, Bundle: bundle, Engine: engine, EngineSHA256: PatchedEngineSHA256, EngineBuild: PatchedEngineVersion, ExpectedRevision: rev})
 }
 
 // A profile update may not silently change ownership, scope or allowed exits.
@@ -175,6 +231,12 @@ func (s *Split) Stage(expected uint64) (state.Generation, error) {
 	p, err = p.forGeneration(id)
 	if err != nil {
 		return state.Generation{}, err
+	}
+	if len(p.settings) > 0 {
+		return state.Generation{}, failure(3, "каталогом выходов управляет редактор LuCI")
+	}
+	if len(p.feeds) > 0 {
+		return state.Generation{}, failure(3, "Профиль содержит подписки. Внесите изменения в LuCI")
 	}
 	b := p.binding
 	if b.DeviceIdentity == "" {
@@ -200,9 +262,12 @@ func (s *Split) Stage(expected uint64) (state.Generation, error) {
 
 func (s *Split) Install(engine string) (state.Generation, error) {
 	var zero state.Generation
-	board, err := os.ReadFile("/tmp/sysinfo/board_name")
-	if err != nil || strings.TrimSpace(string(board)) != "friendlyarm,nanopi-r5s" {
-		return zero, failure(2, "чистая установка доступна только на тестовом R5S")
+	uplink, err := setupUplink()
+	if err != nil {
+		return zero, err
+	}
+	if s.binding.WANInterface != uplink {
+		return zero, failure(2, "Профиль не соответствует порту WAN платы")
 	}
 	if err = inspectNative(s.binding.spec()); err != nil {
 		return zero, err

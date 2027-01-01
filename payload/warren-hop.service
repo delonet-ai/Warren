@@ -1,0 +1,25 @@
+[Unit]
+Description=Warren Hop %n
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+DynamicUser=yes
+LoadCredential=hop.json:/opt/%N/hop.json
+ExecStart=/opt/%N/xray run -c ${CREDENTIALS_DIRECTORY}/hop.json
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+CapabilityBoundingSet=
+MemoryMax=96M
+LimitNOFILE=4096
+StandardOutput=null
+StandardError=null
+Restart=on-failure
+RestartSec=3
